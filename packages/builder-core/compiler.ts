@@ -1,7 +1,7 @@
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { copyFileSync, constants, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, writeFileSync } from 'node:fs';
-import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { inspectProject } from './project.js';
 import { asObject, readObject } from './jsonc.js';
 
@@ -10,6 +10,8 @@ const compilerVersion = '4.87';
 const excluded = new Set(['.git', 'unpackage']);
 const privateFile = /\.(jks|keystore|p12|pfx|pem|key)$/i;
 type Identity = Pick<ReturnType<typeof inspectProject>, 'appId' | 'versionName' | 'versionCode'>;
+type Plugins = ReturnType<typeof inspectProject>['plugins'];
+type ScanMode = 'all' | 'copy' | 'source';
 export type ProcessResult = { status: number | null; stdout: Buffer; stderr: Buffer; error?: Error };
 export type Runner = (cli: string, args: string[], timeout: number) => ProcessResult;
 
@@ -27,14 +29,15 @@ function within(parent: string, child: string): boolean {
   return rel === '' || (!isAbsolute(rel) && rel !== '..' && !rel.startsWith('..' + sep));
 }
 
-function walk(root: string, visit: (path: string, rel: string, directory: boolean) => void, skip = false, current = root): void {
+function walk(root: string, visit: (path: string, rel: string, directory: boolean) => void, mode: ScanMode = 'all', current = root): void {
   for (const entry of readdirSync(current, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
-    if (skip && (excluded.has(entry.name.toLowerCase()) || privateFile.test(entry.name))) continue;
+    if (mode === 'source' && entry.name.toLowerCase() === '.git') continue;
+    if (mode === 'copy' && (excluded.has(entry.name.toLowerCase()) || privateFile.test(entry.name))) continue;
     const path = join(current, entry.name);
     const stat = lstatSync(path);
     if (stat.isSymbolicLink() || (!stat.isFile() && !stat.isDirectory())) throw new Error('Unsupported filesystem entry: ' + path);
     visit(path, relative(root, path).split(sep).join('/'), stat.isDirectory());
-    if (stat.isDirectory()) walk(root, visit, skip, path);
+    if (stat.isDirectory()) walk(root, visit, mode, path);
   }
 }
 
@@ -42,15 +45,15 @@ function hash(path: string): string {
   return createHash('sha256').update(readFileSync(path)).digest('hex');
 }
 
-function inventory(root: string, skip = false) {
+function inventory(root: string, mode: ScanMode = 'all') {
   const files: { path: string; size: number; sha256: string }[] = [];
   walk(root, (path, rel, directory) => {
     if (!directory) files.push({ path: rel, size: lstatSync(path).size, sha256: hash(path) });
-  }, skip);
+  }, mode);
   return files.sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0);
 }
 
-export function inspectAndroidOutput(root: string, identity: Identity) {
+export function inspectAndroidOutput(root: string, identity: Identity, declared: Plugins = []) {
   if (!/^__UNI__[A-Za-z0-9]+$/.test(identity.appId)) throw new Error('Unsupported AppID');
   if (!lstatSync(root).isDirectory()) throw new Error('Android output is not a directory');
   const files = inventory(root);
@@ -64,26 +67,43 @@ export function inspectAndroidOutput(root: string, identity: Identity) {
   if (manifest.id !== identity.appId || version.name !== identity.versionName || String(version.code) !== String(identity.versionCode)) throw new Error('Exported application identity mismatch');
   if (compiler.compilerVersion !== compilerVersion) throw new Error('Exported compiler version mismatch');
   const kotlin = files.filter(file => file.path.startsWith('uniappx/app-android/src/') && file.path.endsWith('.kt'));
+  for (const file of kotlin) if (file.size === 0) throw new Error('Empty application Kotlin artifact: ' + file.path);
   const plugins = new Map<string, string[]>();
   for (const file of files) {
     const match = /^uni_modules\/([^/]+)\/utssdk\/app-android\/(.+)$/.exec(file.path);
     if (match?.[1] && match[2]) {
+      if (/\.(kt|aar|jar)$/i.test(match[2]) || /(?:^|\/)(AndroidManifest\.xml|config\.json)$/.test(match[2])) {
+        if (file.size === 0) throw new Error('Empty UTS artifact: ' + file.path);
+      }
       const list = plugins.get(match[1]) ?? [];
       list.push(match[2]);
       plugins.set(match[1], list);
     }
   }
+  const available = new Set(files.filter(file => file.size > 0).map(file => file.path));
+  for (const plugin of declared) {
+    if (!plugins.has(plugin.id) || !plugin.android) continue;
+    for (const library of plugin.android.libraries) {
+      if (!available.has(library)) throw new Error('Missing declared UTS library: ' + library);
+    }
+    for (const manifest of plugin.android.manifests) {
+      if (!available.has(manifest)) throw new Error('Missing declared UTS manifest: ' + manifest);
+    }
+  }
   return { appId: identity.appId, versionName: identity.versionName, versionCode: identity.versionCode, compilerVersion, kotlinCount: kotlin.length,
     plugins: [...plugins].map(([id, paths]) => ({ id, kotlin: paths.filter(p => p.endsWith('.kt')), libraries: paths.filter(p => /\.(aar|jar)$/i.test(p)), manifests: paths.filter(p => p.endsWith('AndroidManifest.xml')), configs: paths.filter(p => p.endsWith('config.json')) })),
-    modules: asObject(manifest['app-android'] ?? {}, 'exported app-android').modules ?? null, files };
+    modules: asObject(asObject(manifest['app-android'] ?? {}, 'exported app-android').distribute ?? {}, 'exported distribute').modules ?? null, files };
 }
 
 export function verifyCompileLog(text: string): void {
   const log = plain(text);
   if (!log.trim()) throw new Error('NO_COMPILATION_STARTED');
   if (/导出\s+android\s+失败/i.test(log)) throw new Error('ANDROID_COMPILE_FAILED' + (/EPERM/i.test(log) ? ': UTS_FILE_OPERATION_FAILED' : ''));
-  if (!/导出\s+android\s+成功/i.test(log)) throw new Error('Missing Android export success marker');
-  if (!/编译器版本[：:]\s*4\.87(?:\s|[（(]|$)/.test(log)) throw new Error('Missing expected compiler version marker');
+  const success = /导出\s+android\s+成功/i.exec(log);
+  if (!success) throw new Error('Missing Android export success marker');
+  const androidLog = log.slice(0, success.index);
+  const versions = [...androidLog.matchAll(/编译器版本[：:]\s*([^\s（(]+)/g)].map(match => match[1]);
+  if (versions.length === 0 || versions.some(version => version !== compilerVersion)) throw new Error('Missing expected Android compiler version marker');
 }
 
 const runProcess: Runner = (cli, args, timeout) => spawnSync(cli, args, {
@@ -105,15 +125,27 @@ export function compileProject(options: { project: string; hbuilderx: string; wo
   const parent = realpathSync(dirname(requested));
   const candidate = join(parent, relative(dirname(requested), requested));
   if (within(source.root, candidate) || within(hx, candidate)) throw new Error('Workspace must be outside project and HBuilderX');
-  mkdirSync(candidate, { recursive: true });
+  // Inspect existing targets (including dangling links) before any write.
+  try {
+    if (!lstatSync(candidate).isDirectory()) throw new Error('Unsafe workspace root');
+    const actual = realpathSync(candidate);
+    if (within(source.root, actual) || within(hx, actual)) throw new Error('Unsafe workspace root');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+    mkdirSync(candidate);
+  }
   const workspaceRoot = realpathSync(candidate);
   if (within(source.root, workspaceRoot) || within(hx, workspaceRoot)) throw new Error('Unsafe workspace root');
   const workspace = mkdtempSync(join(workspaceRoot, 'p3-'));
-  const copy = join(workspace, 'project');
+  const copy = join(workspace, 'project-' + basename(workspace));
   const reports = join(workspace, 'reports');
   mkdirSync(copy);
   mkdirSync(reports);
-  const before = inventory(source.root, true);
+  const before = inventory(source.root, 'source');
+  const copyBefore = inventory(source.root, 'copy');
+  function assertSourceUnchanged() {
+    if (!lstatSync(source.root).isDirectory() || JSON.stringify(before) !== JSON.stringify(inventory(source.root, 'source'))) throw new Error('Original project files changed');
+  }
   const commands: { name: string; exitCode: number | null; durationMs: number }[] = [];
   function invoke(name: string, args: string[], timeout: number) {
     const start = Date.now();
@@ -127,34 +159,39 @@ export function compileProject(options: { project: string; hbuilderx: string; wo
     writeFileSync(join(reports, name + '.stdout.log'), stdout);
     writeFileSync(join(reports, name + '.stderr.log'), stderr);
     if (result.status !== 0) throw new Error(name + ': CLI exit code ' + String(result.status));
-    return stdout + '\n' + stderr;
+    return { stdout, stderr };
   }
   try {
     invoke('open', ['open'], 60_000);
-    const version = invoke('version', ['ver'], 60_000).trim();
+    const version = invoke('version', ['ver'], 60_000).stdout.trim();
     if (version !== expectedVersion) throw new Error('Unsupported HBuilderX version: ' + version);
     walk(source.root, (path, rel, directory) => {
       const target = join(copy, rel);
       if (directory) mkdirSync(target);
       else copyFileSync(path, target, constants.COPYFILE_EXCL);
-    }, true);
-    if (JSON.stringify(before) !== JSON.stringify(inventory(copy))) throw new Error('Workspace copy mismatch');
+    }, 'copy');
+    if (JSON.stringify(copyBefore) !== JSON.stringify(inventory(copy))) throw new Error('Workspace copy mismatch');
     const imported = invoke('project-open', ['project', 'open', '--path', copy], 120_000);
-    if (!imported.includes('项目导入成功')) throw new Error('Missing project import success marker');
+    if (!imported.stdout.includes('项目导入成功') || /导入失败/.test(imported.stdout + imported.stderr)) throw new Error('Missing project import success marker');
     const output = join(copy, 'unpackage', 'resources', 'app-android');
     if (existsSync(join(copy, 'unpackage'))) throw new Error('Stale output before publish');
     const log = invoke('compile', ['publish', '--platform', 'APP', '--type', 'appResource', '--project', copy], 600_000);
-    verifyCompileLog(log);
+    // stdout carries the ordered Android phase. stderr cannot establish that ordering.
+    if (/导出\s+android\s+失败/i.test(log.stderr)) throw new Error('ANDROID_COMPILE_FAILED');
+    verifyCompileLog(log.stdout);
     for (const path of [join(copy, 'unpackage'), join(copy, 'unpackage', 'resources'), output]) {
       if (!lstatSync(path).isDirectory()) throw new Error('Unsafe Android output directory');
     }
-    const artifacts = inspectAndroidOutput(output, source);
-    if (JSON.stringify(before) !== JSON.stringify(inventory(source.root, true))) throw new Error('Original project files changed');
+    const artifacts = inspectAndroidOutput(output, source, source.plugins);
+    assertSourceUnchanged();
     const report = { passed: true, workspace, output, hbuilderxVersion: version, commands, artifacts };
     writeFileSync(join(reports, 'acceptance-report.json'), JSON.stringify(report, null, 2));
     return report;
   } catch (error) {
-    writeFileSync(join(reports, 'acceptance-report.json'), JSON.stringify({ passed: false, workspace, commands, failure: error instanceof Error ? error.message : String(error) }, null, 2));
-    throw new Error((error instanceof Error ? error.message : String(error)) + '; reports: ' + reports);
+    let failure = error instanceof Error ? error.message : String(error);
+    try { assertSourceUnchanged(); }
+    catch (integrityError) { failure += '; source integrity check failed: ' + (integrityError instanceof Error ? integrityError.message : String(integrityError)); }
+    writeFileSync(join(reports, 'acceptance-report.json'), JSON.stringify({ passed: false, workspace, commands, failure }, null, 2));
+    throw new Error(failure + '; reports: ' + reports);
   }
 }

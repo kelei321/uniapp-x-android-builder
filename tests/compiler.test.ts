@@ -1,6 +1,7 @@
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, existsSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, existsSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
+import { inspectProject } from '../packages/builder-core/project.js';
 import { afterEach, describe, expect, it } from 'vitest';
 import { compileProject, decodeCli, inspectAndroidOutput, verifyCompileLog } from '../packages/builder-core/compiler.js';
 import type { Runner } from '../packages/builder-core/compiler.js';
@@ -80,6 +81,54 @@ describe('P3 compiler', () => {
     output(root);
     rmSync(join(root, 'uniappx/app-android/src/index.kt'));
     expect(() => inspectAndroidOutput(root, identity)).toThrow('Missing Kotlin entry');
+  });
+  it('rejects workspace alias into source before invoking CLI', () => {
+    const opts = fixture();
+    symlinkSync(opts.project, opts.workspace, 'junction');
+    expect(() => compileProject(opts, () => { throw new Error('CLI should not run'); })).toThrow('Unsafe workspace root');
+  });
+  it('uses different project names for repeated runs', () => {
+    const opts = fixture();
+    const names: string[] = [];
+    const delegate = runner();
+    const record: Runner = (cli, args, timeout) => {
+      if (args[0] === 'project') names.push(basename(args[3] ?? ''));
+      return delegate(cli, args, timeout);
+    };
+    compileProject(opts, record);
+    compileProject(opts, record);
+    expect(new Set(names).size).toBe(2);
+  });
+  it.each([true, false])('detects original output mutation even when compile fails: %s', fail => {
+    const opts = fixture();
+    const delegate = runner();
+    expect(() => compileProject(opts, (cli, args, timeout) => {
+      if (args[0] === 'publish') {
+        put(opts.project, 'unpackage/old.txt', 'changed');
+        if (fail) return { status: 1, stdout: Buffer.alloc(0), stderr: Buffer.alloc(0) };
+      }
+      return delegate(cli, args, timeout);
+    })).toThrow('Original project files changed');
+  });
+  it('rejects version marker appearing only after Android success', () => {
+    expect(() => verifyCompileLog('导出 android 成功\n编译器版本：4.87\n导出 ios 成功')).toThrow('Android compiler version');
+    expect(() => verifyCompileLog('编译器版本：4.88\n导出 android 成功\n编译器版本：4.87')).toThrow('Android compiler version');
+  });
+  it('requires nonempty declared native artifacts for emitted plugins, not unused plugins', () => {
+    const opts = fixture();
+    for (const id of ['test', 'unused']) {
+      put(opts.project, 'uni_modules/' + id + '/package.json', JSON.stringify({ id, version: '1.0.0' }));
+      put(opts.project, 'uni_modules/' + id + '/utssdk/app-android/libs/test.aar', 'fixture');
+    }
+    const root = opts.workspace;
+    output(root);
+    const declared = inspectProject(opts.project).plugins;
+    expect(() => inspectAndroidOutput(root, identity, declared)).toThrow('Missing declared UTS library');
+    const library = 'uni_modules/test/utssdk/app-android/libs/test.aar';
+    put(root, library, '');
+    expect(() => inspectAndroidOutput(root, identity, declared)).toThrow('Empty UTS artifact');
+    put(root, library, 'fixture');
+    expect(inspectAndroidOutput(root, identity, declared).plugins).toHaveLength(1);
   });
   it('rejects workspace inside source', () => {
     const opts = fixture();
