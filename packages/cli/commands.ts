@@ -1,3 +1,4 @@
+import { SdkRegistry } from '../builder-core/sdk/registry.js';
 import { inspectProject } from '../builder-core/project.js';
 import { diagnoseEnvironment } from '../builder-core/doctor.js';
 
@@ -7,7 +8,7 @@ export interface CliResult {
   stderr: string;
 }
 
-const HELP = 'Usage: uxbuilder [--help | --version | inspect --project <path> | doctor [--hbuilderx <path>]]\n\nOptions:\n  -h, --help      Show help\n  -v, --version   Show version\n';
+const HELP = 'Usage: uxbuilder [--help | --version | inspect --project <path> | doctor [--hbuilderx <path>] | sdk <import|list|inspect|verify>]\n\nOptions:\n  -h, --help      Show help\n  -v, --version   Show version\n';
 
 export function runCli(args: readonly string[], version: string): CliResult {
   if (args.length === 0 || (args.length === 1 && (args[0] === '--help' || args[0] === '-h'))) {
@@ -17,6 +18,18 @@ export function runCli(args: readonly string[], version: string): CliResult {
     return { exitCode: 0, stdout: `${version}\n`, stderr: '' };
   }
   try {
+    if (args[0] === 'sdk') {
+      const registry = new SdkRegistry();
+      let result: unknown;
+      if (args.length === 2 && args[1] === 'list') result = registry.list();
+      else if (args.length === 4 && args[2] === '--version' && args[3] && args[1] === 'inspect') result = registry.inspect(args[3]);
+      else if (args.length === 4 && args[2] === '--version' && args[3] && args[1] === 'verify') result = registry.verify(args[3]);
+      else if (args[1] === 'import' && args[2] === '--file' && args[3] && (args.length === 4 || (args.length === 6 && args[4] === '--sha256' && args[5]))) {
+        const record = registry.importArchive(args[3], args[5]);
+        result = registry.inspect(record.layout.version);
+      } else throw new Error('Usage: sdk import --file <zip> [--sha256 <hex>] | sdk list | sdk inspect --version <version> | sdk verify --version <version>');
+      return { exitCode: 0, stdout: JSON.stringify(result, null, 2) + '\n', stderr: '' };
+    }
     if (args.length === 3 && args[0] === 'inspect' && args[1] === '--project' && args[2]?.trim()) {
       return { exitCode: 0, stdout: JSON.stringify(inspectProject(args[2]), null, 2) + '\n', stderr: '' };
     }
