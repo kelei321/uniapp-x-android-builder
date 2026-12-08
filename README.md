@@ -62,3 +62,13 @@ node dist/cli/index.js sdk verify --version 4.87
 导入使用 ZIP32 存储/Deflate、严格 UTF-8 文件名（包括未设置标志的 4.87 文件名）、路径安全检查、CRC、数量及大小限制；拒绝加密、ZIP64、符号链接、重复/冲突路径和非 UTF-8 名称。过滤 __MACOSX、.DS_Store、AppleDouble 元数据。归档上限 512 MiB、单条目 128 MiB、展开总量 1 GiB、10000 条目、含隐式目录的 20000 路径、8 MiB 注册清单。对关键 AAR/JAR 检查内部归档结构、AAR manifest、classes.jar 和类文件魔数，不证明二进制真实性。文件权限不从归档继承，不执行 SDK 中的任何程序。注册采用独占锁和同文件系统暂存目录，已注册版本不覆盖；异常终止遗留锁应确认没有导入进程后手工清理。注册目录必须由当前用户独占管理。
 
 仅识别示例工程的 Gradle/AGP/Kotlin 和 Android SDK 声明，不运行 Gradle、不下载依赖、不保证实际构建兼容性。SDK 二进制及原始示例源码不得提交到仓库。
+
+## P3 HBuilderX 编译适配
+
+Windows HBuilderX 4.87.2025121004（VDOM）初始适配：
+
+```powershell
+node dist/cli/index.js compile --project "D:\Project\your-app" --hbuilderx "D:\HBuilderX" --workspace "D:\Project\builder-workspaces"
+```
+
+使用绝对路径，工作区父目录必须已存在；仅执行用户指定的可信 HBuilderX 安装。创建唯一命名的独立副本，排除 .git、unpackage 和常见签名文件；在成功和失败时比较原项目文件哈希（含原 unpackage，排除 .git 元数据）。工作区根目录不得为符号链接或位于项目/安装目录内。导入副本后调用 AppResource publish，保留原始字节及 UTF-8 解码日志、JSON 报告和 SHA256 清单。严格检查 CLI 退出码、Android 成功/失败标志、应用身份、Android 阶段编译器版本、非空 Kotlin/UTS 原生产物及已导出插件声明的本地库/Manifest；未导出的已安装插件不推断为实际依赖；该命令可能同时导出 iOS，Android 验收不代表 iOS 成功。超时终止 CLI 不保证 GUI 后台任务同步取消；失败工作区保留用于诊断。不要并行操作同一个 HBuilderX 实例。工作区含私有源码和日志，需由当前用户独占管理，不得提交。仅验证产物，不执行 Gradle 或集成 UTS。PowerShell 实机基线已验证，TypeScript CLI 仍需 Windows 实机验收；macOS/Linux 暂不支持。
