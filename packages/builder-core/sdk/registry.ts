@@ -8,6 +8,7 @@ import { inspectSdkLayout, RUNTIME } from './adapter.js';
 type FileRecord = { path: string; size: number; sha256: string };
 type Layout = ReturnType<typeof inspectSdkLayout>;
 type Registration = { schema: 1; archiveSha256: string; layout: Layout; files: FileRecord[] };
+const REGISTRATION_LIMIT = 8 * 1024 ** 2;
 const digest = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex');
 
 function versionKey(version: string): string {
@@ -32,10 +33,12 @@ function inventory(root: string): FileRecord[] {
   directory(root);
   const files: FileRecord[] = [];
   let total = 0;
+  let seen = 0;
   function visit(folder: string, prefix: string, depth: number) {
     if (depth > 64) throw new Error('SDK inventory depth limit');
     directory(folder);
     for (const name of readdirSync(folder).sort()) {
+      if (++seen > ZIP_LIMITS.paths) throw new Error('SDK inventory path count limit');
       const path = join(folder, name);
       const key = prefix + name;
       const stat = lstatSync(path);
@@ -106,7 +109,9 @@ export class SdkRegistry {
       }
       const files = inventory(destination);
       const registration: Registration = { schema: 1, archiveSha256, layout, files };
-      writeFileSync(join(staging, 'registration.json'), JSON.stringify(registration, null, 2) + '\n', { flag: 'wx', mode: 0o600 });
+      const metadata = Buffer.from(JSON.stringify(registration, null, 2) + '\n');
+      if (metadata.length > REGISTRATION_LIMIT) throw new Error('SDK registration size limit');
+      writeFileSync(join(staging, 'registration.json'), metadata, { flag: 'wx', mode: 0o600 });
       renameSync(staging, target);
       staging = undefined;
       return registration;
@@ -123,8 +128,8 @@ export class SdkRegistry {
     directory(target);
     const payload = join(target, 'payload');
     directory(payload);
-    const record = JSON.parse(boundedFile(join(target, 'registration.json'), 8 * 1024 ** 2).toString('utf8')) as Registration;
-    if (record.schema !== 1 || record.layout?.version !== version || !/^[a-f0-9]{64}$/.test(record.archiveSha256) ||
+    const record = JSON.parse(boundedFile(join(target, 'registration.json'), REGISTRATION_LIMIT).toString('utf8')) as Registration;
+    if (!record || record.schema !== 1 || record.layout?.version !== version || typeof record.archiveSha256 !== 'string' || !/^[a-f0-9]{64}$/.test(record.archiveSha256) ||
       !Array.isArray(record.files) || record.files.length > ZIP_LIMITS.count) throw new Error('Invalid SDK registration');
     return { payload, record };
   }
@@ -138,7 +143,8 @@ export class SdkRegistry {
 
   inspect(version: string) {
     const { payload, record } = this.registered(version);
-    return { root: payload, archiveSha256: record.archiveSha256, ...record.layout, fileCount: record.files.length };
+    const { buildCode, adapter, toolchain, aarCount, jarCount, compilerPluginCount } = record.layout;
+    return { root: payload, archiveSha256: record.archiveSha256, version, buildCode, adapter, toolchain, aarCount, jarCount, compilerPluginCount, fileCount: record.files.length };
   }
 
   verify(version: string) {

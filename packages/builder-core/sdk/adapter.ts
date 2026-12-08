@@ -19,10 +19,28 @@ function match(text: string, pattern: RegExp, label: string): string {
   return value;
 }
 
+function checkClassArchive(archive: ZipArchive, label: string): void {
+  const entry = archive.entries.find(item => !item.directory && item.name.endsWith('.class'));
+  if (!entry) throw new Error('Missing class in SDK binary: ' + label);
+  const bytes = archive.read(entry);
+  if (bytes.length < 4 || bytes.readUInt32BE(0) !== 0xcafebabe) throw new Error('Invalid class in SDK binary: ' + label);
+}
+
 export function inspectSdkLayout(read: (name: string) => Buffer, paths: readonly string[]) {
   const set = new Set(paths);
   for (const name of REQUIRED) if (!set.has(name)) throw new Error('Missing SDK file: ' + name);
-  const runtime = new ZipArchive(read(RUNTIME));
+  let runtime: ZipArchive | undefined;
+  for (const name of REQUIRED) {
+    const bytes = read(name);
+    if (bytes.length === 0) throw new Error('Empty required SDK file: ' + name);
+    if (name.endsWith('.aar')) {
+      const binary = new ZipArchive(bytes);
+      if (binary.file('AndroidManifest.xml').length === 0) throw new Error('Empty AAR manifest: ' + name);
+      checkClassArchive(new ZipArchive(binary.file('classes.jar')), name);
+      if (name === RUNTIME) runtime = binary;
+    } else if (name.endsWith('.jar')) checkClassArchive(new ZipArchive(bytes), name);
+  }
+  if (!runtime) throw new Error('Missing SDK runtime');
   const version = asObject(JSON.parse(runtime.file('assets/uni-app-x/version.json').toString('utf8')), 'SDK runtime version');
   const dev = asObject(version.devVersion, 'SDK devVersion');
   if (version.version !== '4.87' || version.hxVersion !== '4.87' || version.uniRuntimeVersion !== '4.87' || dev.code !== 14196) {

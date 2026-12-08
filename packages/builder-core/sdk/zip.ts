@@ -1,7 +1,7 @@
 import { crc32, inflateRawSync } from 'node:zlib';
 import { TextDecoder } from 'node:util';
 
-export const ZIP_LIMITS = { archive: 512 * 1024 ** 2, entry: 128 * 1024 ** 2, total: 1024 ** 3, count: 10000 };
+export const ZIP_LIMITS = { archive: 512 * 1024 ** 2, entry: 128 * 1024 ** 2, total: 1024 ** 3, count: 10000, paths: 20000 };
 export interface ZipEntry {
   name: string;
   directory: boolean;
@@ -30,9 +30,9 @@ function safeName(name: string): string {
   const path = name.endsWith('/') ? name.slice(0, -1) : name;
   const parts = path.split('/');
   requireZip(path.length > 0 && path.length <= 1024 && parts.length <= 64 &&
-    parts.every(part => part.length > 0 && part.length <= 255 && part !== '.' && part !== '..' &&
+    parts.every(part => part.length > 0 && Buffer.byteLength(part, 'utf8') <= 255 && part !== '.' && part !== '..' &&
       !/[<>:"\\|?*\x00-\x1f\x7f]/.test(part) && !/[. ]$/.test(part) &&
-      !/^(con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])(?:\.|$)/i.test(part)), 'unsafe path: ' + name);
+      !/^(con|prn|aux|nul|conin\$|conout\$|clock\$|com[1-9¹²³]|lpt[1-9¹²³])(?: *\.| *$)/i.test(part)), 'unsafe path: ' + name);
   return path;
 }
 
@@ -95,6 +95,7 @@ export class ZipArchive {
         const prior = names.get(key);
         requireZip(!prior || (prior.name === current && prior.directory && wantedDirectory && !(final && prior.explicit)), 'duplicate or conflicting path: ' + current);
         names.set(key, { name: current, directory: wantedDirectory, explicit: final || Boolean(prior?.explicit) });
+        requireZip(names.size <= ZIP_LIMITS.paths, 'expanded path count limit');
       }
       requireZip(local + 30 <= centralOffset && bytes.readUInt32LE(local) === 0x04034b50 &&
         bytes.readUInt16LE(local + 6) === flags && bytes.readUInt16LE(local + 8) === method, 'local header');
