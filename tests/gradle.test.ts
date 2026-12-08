@@ -84,6 +84,15 @@ describe('Android Gradle offline adapter', () => {
     const f = fixture();
     expect(() => buildAndroidOffline({ sdkVersion: '5.0', androidSdk: f.android, javaHome: f.java, workspace: f.workspace }, f.registry, runner())).toThrow();
   });
+  it('requires absolute tool and workspace paths', () => {
+    const f = fixture();
+    expect(() => buildAndroidOffline({ sdkVersion: '4.87', androidSdk: 'relative-sdk', javaHome: f.java, workspace: f.workspace, gradleUserHome: f.gradleHome, platform: 'win32' }, f.registry, runner())).toThrow('must be absolute');
+  });
+  it('rejects stale SDK template build output', () => {
+    const f = fixture();
+    put(f.sdk, 'uniappxnativepackage/app/build/outputs/stale.apk');
+    expect(() => buildAndroidOffline({ sdkVersion: '4.87', androidSdk: f.android, javaHome: f.java, workspace: f.workspace, gradleUserHome: f.gradleHome, platform: 'win32' }, f.registry, runner())).toThrow('Stale SDK template build output');
+  });
   it('requires JDK 17+', () => {
     const f = fixture();
     expect(() => buildAndroidOffline({ sdkVersion: '4.87', androidSdk: f.android, javaHome: f.java, workspace: f.workspace, gradleUserHome: f.gradleHome, platform: 'win32' }, f.registry, runner({ java: 'openjdk version "11.0.22"' }))).toThrow('JDK 17 or newer');

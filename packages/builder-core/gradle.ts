@@ -67,7 +67,11 @@ function findGradle(userHome: string, version: string, platform: NodeJS.Platform
       if (!stat.isDirectory()) continue;
       if (name === 'gradle-' + version) {
         const executable = join(path, 'bin', executableName);
-        try { requireFile(executable, 'Gradle executable'); return { home: realpathSync(path), executable }; }
+        try {
+          requireFile(executable, 'Gradle executable');
+          if (platform !== 'win32') accessSync(executable, constants.X_OK);
+          return { home: realpathSync(path), executable };
+        }
         catch { /* Continue looking for a complete cached distribution. */ }
       }
       if (current.depth < 4) pending.push({ path, depth: current.depth + 1 });
@@ -119,6 +123,9 @@ const defaultRunner: GradleRunner = (executable, args, cwd, env, timeout, platfo
 export function buildAndroidOffline(options: GradleOptions, registry: SdkVerifier = new SdkRegistry(), runner: GradleRunner = defaultRunner) {
   const platform = options.platform ?? process.platform;
   const windows = platform === 'win32';
+  if (![options.androidSdk, options.javaHome, options.workspace, options.gradleUserHome ?? process.env.GRADLE_USER_HOME ?? join(homedir(), '.gradle')].every(isAbsolute)) {
+    throw new Error('Android SDK, JDK, workspace and Gradle user home paths must be absolute');
+  }
   const sdk = registry.verify(options.sdkVersion);
   if (options.sdkVersion !== '4.87' || sdk.version !== '4.87' || sdk.buildCode !== 14196 ||
     sdk.toolchain.gradle !== '8.14.3' || sdk.toolchain.agp !== '8.12.0' || sdk.toolchain.kotlin !== '2.2.0') {
@@ -195,6 +202,7 @@ export function buildAndroidOffline(options: GradleOptions, registry: SdkVerifie
     if (!new RegExp('gradle-' + sdk.toolchain.gradle.replace(/\./g, '\\.') + '-(?:bin|all)\\.zip').test(wrapper)) {
       throw new Error('SDK Gradle wrapper version does not match registered toolchain');
     }
+    if (existsSync(join(project, 'app', 'build'))) throw new Error('Stale SDK template build output exists');
     const localProperties = join(project, 'local.properties');
     if (existsSync(localProperties)) throw new Error('Unexpected local.properties in SDK template');
     writeFileSync(localProperties, 'sdk.dir=' + androidSdk.replace(/\\/g, '/') + '\n', { flag: 'wx' });
