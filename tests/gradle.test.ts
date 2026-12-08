@@ -2,7 +2,7 @@ import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { buildAndroidOffline } from '../packages/builder-core/gradle.js';
+import { buildAndroidOffline, createWindowsBatchInvocation } from '../packages/builder-core/gradle.js';
 import type { GradleRunner } from '../packages/builder-core/gradle.js';
 import type { SdkRegistry } from '../packages/builder-core/sdk/registry.js';
 import { runCli } from '../packages/cli/commands.js';
@@ -67,6 +67,26 @@ function runner(options: { java?: string; gradle?: string; build?: string; creat
 afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }); });
 
 describe('Android Gradle offline adapter', () => {
+  it('preserves Windows cmd.exe quoting for Gradle batch paths and offline arguments', () => {
+    const gradle = String.raw`C:\Users\kelei\.gradle\wrapper\dists\gradle-8.14.3-bin\hash\gradle-8.14.3\bin\gradle.bat`;
+    const cwd = String.raw`D:\Project\workspace with spaces`;
+    const env = { ComSpec: String.raw`C:\Windows\System32\cmd.exe` };
+    const version = createWindowsBatchInvocation(gradle, ['--version'], cwd, env, 30_000);
+
+    expect(version.executable).toBe(env.ComSpec);
+    expect(version.args).toEqual(['/d', '/s', '/c', `""${gradle}" "--version""`]);
+    expect(version.options).toMatchObject({
+      cwd,
+      env,
+      shell: false,
+      windowsVerbatimArguments: true,
+    });
+
+    const buildArgs = ['--offline', '--no-daemon', '--console=plain', '--stacktrace', ':app:assembleDebug'];
+    const build = createWindowsBatchInvocation(gradle, buildArgs, cwd, env, 30 * 60_000);
+    expect(build.args[3]).toBe(`""${gradle}" ${buildArgs.map(argument => `"${argument}"`).join(' ')}"`);
+    expect(build.options.windowsVerbatimArguments).toBe(true);
+  });
   it('validates CLI build options before attempting environment discovery', () => {
     expect(runCli(['gradle', 'build', '--sdk-version', '4.87'], '0.1.0')).toMatchObject({ exitCode: 1, stderr: expect.stringContaining('Missing required Gradle build argument') });
     expect(runCli(['gradle', 'build', '--unknown', 'x'], '0.1.0')).toMatchObject({ exitCode: 1, stderr: expect.stringContaining('Invalid Gradle build arguments') });
