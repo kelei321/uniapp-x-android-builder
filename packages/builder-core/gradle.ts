@@ -112,13 +112,35 @@ function workspaceRoot(requested: string, forbidden: string[]): string {
   return actual;
 }
 
+export function createWindowsBatchInvocation(
+  executable: string,
+  args: string[],
+  cwd: string,
+  env: NodeJS.ProcessEnv,
+  timeout: number,
+) {
+  const quote = (value: string) => '"' + value.replace(/"/g, '""') + '"';
+  const command = '"' + quote(executable) + ' ' + args.map(quote).join(' ') + '"';
+  return {
+    executable: env.ComSpec || 'cmd.exe',
+    args: ['/d', '/s', '/c', command],
+    options: {
+      cwd,
+      env,
+      shell: false,
+      windowsHide: true,
+      timeout,
+      maxBuffer: 64 * 1024 * 1024,
+      encoding: 'buffer',
+      windowsVerbatimArguments: true,
+    },
+  };
+}
+
 const defaultRunner: GradleRunner = (executable, args, cwd, env, timeout, platform) => {
-  if (platform === 'win32' && /\.bat$/i.test(executable)) {
-    const quote = (value: string) => '"' + value.replace(/"/g, '""') + '"';
-    const command = '"' + quote(executable) + ' ' + args.map(quote).join(' ') + '"';
-    return spawnSync(env.ComSpec || 'cmd.exe', ['/d', '/s', '/c', command], {
-      cwd, env, shell: false, windowsHide: true, timeout, maxBuffer: 64 * 1024 * 1024, encoding: 'buffer',
-    });
+  if (platform === 'win32' && /\\.bat$/i.test(executable)) {
+    const invocation = createWindowsBatchInvocation(executable, args, cwd, env, timeout);
+    return spawnSync(invocation.executable, invocation.args, invocation.options);
   }
   return spawnSync(executable, args, {
     cwd, env, shell: false, windowsHide: true, timeout, maxBuffer: 64 * 1024 * 1024, encoding: 'buffer',
