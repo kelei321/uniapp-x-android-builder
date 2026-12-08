@@ -127,12 +127,12 @@ export function createWindowsBatchInvocation(
     options: {
       cwd,
       env,
-      shell: false,
+      shell: false as const,
       windowsHide: true,
       timeout,
       maxBuffer: 64 * 1024 * 1024,
-      encoding: 'buffer',
-      windowsVerbatimArguments: true,
+      encoding: 'buffer' as const,
+      windowsVerbatimArguments: true as const,
     },
   };
 }
