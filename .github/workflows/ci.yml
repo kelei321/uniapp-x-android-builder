@@ -1,0 +1,60 @@
+name: CI
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main, feat/p0-builder-foundation]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.16.0'
+      - name: Generate initial lockfile on P0 branch only
+        if: github.event_name == 'push' && github.ref == 'refs/heads/feat/p0-builder-foundation' && hashFiles('package-lock.json') == ''
+        run: npm install --package-lock-only --ignore-scripts
+      - run: npm ci
+      - run: npm run lint
+      - run: npm run typecheck
+      - run: npm run test
+      - run: npm run build
+      - run: node dist/cli/index.js --help
+      - run: node dist/cli/index.js --version
+      - name: Upload generated lockfile
+        if: github.event_name == 'push' && github.ref == 'refs/heads/feat/p0-builder-foundation'
+        uses: actions/upload-artifact@v4
+        with:
+          name: p0-package-lock
+          path: package-lock.json
+          if-no-files-found: error
+  publish-lock:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/feat/p0-builder-foundation'
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: p0-package-lock
+          path: ${{ runner.temp }}/p0-lock
+      - name: Commit only generated lockfile to the existing P0 branch
+        shell: bash
+        run: |
+          set -euo pipefail
+          if test -f package-lock.json; then exit 0; fi
+          cp "$RUNNER_TEMP/p0-lock/package-lock.json" package-lock.json
+          git add -- package-lock.json
+          git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' commit -m 'chore: lock P0 npm dependencies'
+          git push origin HEAD:refs/heads/feat/p0-builder-foundation

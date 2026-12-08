@@ -1,0 +1,26 @@
+{
+  "name": "uniapp-x-android-builder",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.12 <23",
+    "npm": ">=10 <11"
+  },
+  "bin": {
+    "uxbuilder": "./dist/cli/index.js"
+  },
+  "scripts": {
+    "lint": "eslint .",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "build": "tsc -p tsconfig.build.json"
+  },
+  "devDependencies": {
+    "@types/node": "22.15.30",
+    "eslint": "9.26.0",
+    "typescript": "5.8.3",
+    "typescript-eslint": "8.32.1",
+    "vitest": "3.2.4"
+  }
+}
