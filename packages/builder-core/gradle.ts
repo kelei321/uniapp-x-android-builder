@@ -138,7 +138,7 @@ export function createWindowsBatchInvocation(
 }
 
 const defaultRunner: GradleRunner = (executable, args, cwd, env, timeout, platform) => {
-  if (platform === 'win32' && /\\.bat$/i.test(executable)) {
+  if (platform === 'win32' && /\.bat$/i.test(executable)) {
     const invocation = createWindowsBatchInvocation(executable, args, cwd, env, timeout);
     return spawnSync(invocation.executable, invocation.args, invocation.options);
   }
