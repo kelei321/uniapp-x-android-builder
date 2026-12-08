@@ -18,3 +18,21 @@
 - 按阶段进行小范围开发。
 - 所有功能改动通过 PR、Code Review 和 CI 后合并。
 - 不提交签名证书、密码、私有业务源码或未经授权的 SDK 文件。
+
+## 当前实现（P0）
+
+当前仅提供 CLI 工程基线、帮助和版本查询，尚不支持 Android 打包。
+
+要求 Node.js 22.x（至少 22.12）及 npm 10.x。
+
+```bash
+npm ci
+npm run lint
+npm run typecheck
+npm run test
+npm run build
+node dist/cli/index.js --help
+node dist/cli/index.js --version
+```
+
+CI 在 PR 中执行相同的检查。Android SDK、签名文件及业务项目不得提交到本仓库。
