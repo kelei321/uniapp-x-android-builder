@@ -1,3 +1,4 @@
+import { compileProject } from '../builder-core/compiler.js';
 import { SdkRegistry } from '../builder-core/sdk/registry.js';
 import { inspectProject } from '../builder-core/project.js';
 import { diagnoseEnvironment } from '../builder-core/doctor.js';
@@ -8,7 +9,7 @@ export interface CliResult {
   stderr: string;
 }
 
-const HELP = 'Usage: uxbuilder [--help | --version | inspect --project <path> | doctor [--hbuilderx <path>] | sdk <import|list|inspect|verify>]\n\nOptions:\n  -h, --help      Show help\n  -v, --version   Show version\n';
+const HELP = 'Usage: uxbuilder [--help | --version | inspect --project <path> | doctor [--hbuilderx <path>] | sdk <import|list|inspect|verify> | compile --project <path> --hbuilderx <path> --workspace <path>]\n\nOptions:\n  -h, --help      Show help\n  -v, --version   Show version\n';
 
 export function runCli(args: readonly string[], version: string): CliResult {
   if (args.length === 0 || (args.length === 1 && (args[0] === '--help' || args[0] === '-h'))) {
@@ -18,6 +19,10 @@ export function runCli(args: readonly string[], version: string): CliResult {
     return { exitCode: 0, stdout: `${version}\n`, stderr: '' };
   }
   try {
+    if (args[0] === 'compile' && args.length === 7 && args[1] === '--project' && args[3] === '--hbuilderx' && args[5] === '--workspace' && args[2] && args[4] && args[6]) {
+      const report = compileProject({ project: args[2], hbuilderx: args[4], workspace: args[6] });
+      return { exitCode: 0, stdout: JSON.stringify(report, null, 2) + '\n', stderr: '' };
+    }
     if (args[0] === 'sdk') {
       const registry = new SdkRegistry();
       let result: unknown;

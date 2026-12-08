@@ -1,0 +1,160 @@
+import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { copyFileSync, constants, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, writeFileSync } from 'node:fs';
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { inspectProject } from './project.js';
+import { asObject, readObject } from './jsonc.js';
+
+const expectedVersion = '4.87.2025121004';
+const compilerVersion = '4.87';
+const excluded = new Set(['.git', 'unpackage']);
+const privateFile = /\.(jks|keystore|p12|pfx|pem|key)$/i;
+type Identity = Pick<ReturnType<typeof inspectProject>, 'appId' | 'versionName' | 'versionCode'>;
+export type ProcessResult = { status: number | null; stdout: Buffer; stderr: Buffer; error?: Error };
+export type Runner = (cli: string, args: string[], timeout: number) => ProcessResult;
+
+export function decodeCli(bytes: Buffer): string {
+  try { return new TextDecoder('utf-8', { fatal: true }).decode(bytes); }
+  catch { return new TextDecoder('gbk', { fatal: true }).decode(bytes); }
+}
+
+function plain(text: string): string {
+  return text.replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, '').replace(/[\uFEFF\u200B-\u200D]/g, '');
+}
+
+function within(parent: string, child: string): boolean {
+  const rel = relative(parent, child);
+  return rel === '' || (!isAbsolute(rel) && rel !== '..' && !rel.startsWith('..' + sep));
+}
+
+function walk(root: string, visit: (path: string, rel: string, directory: boolean) => void, skip = false, current = root): void {
+  for (const entry of readdirSync(current, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+    if (skip && (excluded.has(entry.name.toLowerCase()) || privateFile.test(entry.name))) continue;
+    const path = join(current, entry.name);
+    const stat = lstatSync(path);
+    if (stat.isSymbolicLink() || (!stat.isFile() && !stat.isDirectory())) throw new Error('Unsupported filesystem entry: ' + path);
+    visit(path, relative(root, path).split(sep).join('/'), stat.isDirectory());
+    if (stat.isDirectory()) walk(root, visit, skip, path);
+  }
+}
+
+function hash(path: string): string {
+  return createHash('sha256').update(readFileSync(path)).digest('hex');
+}
+
+function inventory(root: string, skip = false) {
+  const files: { path: string; size: number; sha256: string }[] = [];
+  walk(root, (path, rel, directory) => {
+    if (!directory) files.push({ path: rel, size: lstatSync(path).size, sha256: hash(path) });
+  }, skip);
+  return files.sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0);
+}
+
+export function inspectAndroidOutput(root: string, identity: Identity) {
+  if (!/^__UNI__[A-Za-z0-9]+$/.test(identity.appId)) throw new Error('Unsupported AppID');
+  if (!lstatSync(root).isDirectory()) throw new Error('Android output is not a directory');
+  const files = inventory(root);
+  const manifestPath = identity.appId + '/www/manifest.json';
+  const entry = 'uniappx/app-android/src/index.kt';
+  if (!files.some(file => file.path === manifestPath && file.size > 0)) throw new Error('Missing exported manifest');
+  if (!files.some(file => file.path === entry && file.size > 0)) throw new Error('Missing Kotlin entry');
+  const manifest = readObject(join(root, manifestPath));
+  const version = asObject(manifest.version, 'exported version');
+  const compiler = asObject(manifest['uni-app-x'], 'exported uni-app-x');
+  if (manifest.id !== identity.appId || version.name !== identity.versionName || String(version.code) !== String(identity.versionCode)) throw new Error('Exported application identity mismatch');
+  if (compiler.compilerVersion !== compilerVersion) throw new Error('Exported compiler version mismatch');
+  const kotlin = files.filter(file => file.path.startsWith('uniappx/app-android/src/') && file.path.endsWith('.kt'));
+  const plugins = new Map<string, string[]>();
+  for (const file of files) {
+    const match = /^uni_modules\/([^/]+)\/utssdk\/app-android\/(.+)$/.exec(file.path);
+    if (match?.[1] && match[2]) {
+      const list = plugins.get(match[1]) ?? [];
+      list.push(match[2]);
+      plugins.set(match[1], list);
+    }
+  }
+  return { appId: identity.appId, versionName: identity.versionName, versionCode: identity.versionCode, compilerVersion, kotlinCount: kotlin.length,
+    plugins: [...plugins].map(([id, paths]) => ({ id, kotlin: paths.filter(p => p.endsWith('.kt')), libraries: paths.filter(p => /\.(aar|jar)$/i.test(p)), manifests: paths.filter(p => p.endsWith('AndroidManifest.xml')), configs: paths.filter(p => p.endsWith('config.json')) })),
+    modules: asObject(manifest['app-android'] ?? {}, 'exported app-android').modules ?? null, files };
+}
+
+export function verifyCompileLog(text: string): void {
+  const log = plain(text);
+  if (!log.trim()) throw new Error('NO_COMPILATION_STARTED');
+  if (/导出\s+android\s+失败/i.test(log)) throw new Error('ANDROID_COMPILE_FAILED' + (/EPERM/i.test(log) ? ': UTS_FILE_OPERATION_FAILED' : ''));
+  if (!/导出\s+android\s+成功/i.test(log)) throw new Error('Missing Android export success marker');
+  if (!/编译器版本[：:]\s*4\.87(?:\s|[（(]|$)/.test(log)) throw new Error('Missing expected compiler version marker');
+}
+
+const runProcess: Runner = (cli, args, timeout) => spawnSync(cli, args, {
+  cwd: dirname(cli), shell: false, windowsHide: true, timeout, maxBuffer: 16 * 1024 * 1024, encoding: 'buffer',
+});
+
+export function compileProject(options: { project: string; hbuilderx: string; workspace: string }, runner: Runner = runProcess) {
+  // Windows is the only validated HBuilderX host in this adapter.
+  if (runner === runProcess && process.platform !== 'win32') throw new Error('P3 supports Windows HBuilderX 4.87 only');
+  if (![options.project, options.hbuilderx, options.workspace].every(isAbsolute)) throw new Error('Absolute project, HBuilderX and workspace paths required');
+  const source = inspectProject(options.project);
+  if (source.renderer === 'vapor') throw new Error('Vapor is not supported');
+  if (!/^__UNI__[A-Za-z0-9]+$/.test(source.appId)) throw new Error('Unsupported AppID');
+  const hx = realpathSync(options.hbuilderx);
+  const cli = join(hx, 'cli.exe');
+  if (within(source.root, hx) || !lstatSync(cli).isFile() || !lstatSync(join(hx, 'HBuilderX.exe')).isFile() || !lstatSync(join(hx, 'plugins')).isDirectory()) throw new Error('Invalid HBuilderX installation');
+  const requested = resolve(options.workspace);
+  // Require an existing parent to avoid creating directories through an unchecked ancestor.
+  const parent = realpathSync(dirname(requested));
+  const candidate = join(parent, relative(dirname(requested), requested));
+  if (within(source.root, candidate) || within(hx, candidate)) throw new Error('Workspace must be outside project and HBuilderX');
+  mkdirSync(candidate, { recursive: true });
+  const workspaceRoot = realpathSync(candidate);
+  if (within(source.root, workspaceRoot) || within(hx, workspaceRoot)) throw new Error('Unsafe workspace root');
+  const workspace = mkdtempSync(join(workspaceRoot, 'p3-'));
+  const copy = join(workspace, 'project');
+  const reports = join(workspace, 'reports');
+  mkdirSync(copy);
+  mkdirSync(reports);
+  const before = inventory(source.root, true);
+  const commands: { name: string; exitCode: number | null; durationMs: number }[] = [];
+  function invoke(name: string, args: string[], timeout: number) {
+    const start = Date.now();
+    const result = runner(cli, args, timeout);
+    commands.push({ name, exitCode: result.status, durationMs: Date.now() - start });
+    writeFileSync(join(reports, name + '.stdout.bin'), result.stdout ?? Buffer.alloc(0));
+    writeFileSync(join(reports, name + '.stderr.bin'), result.stderr ?? Buffer.alloc(0));
+    if (result.error) throw new Error(name + ': ' + result.error.message);
+    const stdout = plain(decodeCli(result.stdout));
+    const stderr = plain(decodeCli(result.stderr));
+    writeFileSync(join(reports, name + '.stdout.log'), stdout);
+    writeFileSync(join(reports, name + '.stderr.log'), stderr);
+    if (result.status !== 0) throw new Error(name + ': CLI exit code ' + String(result.status));
+    return stdout + '\n' + stderr;
+  }
+  try {
+    invoke('open', ['open'], 60_000);
+    const version = invoke('version', ['ver'], 60_000).trim();
+    if (version !== expectedVersion) throw new Error('Unsupported HBuilderX version: ' + version);
+    walk(source.root, (path, rel, directory) => {
+      const target = join(copy, rel);
+      if (directory) mkdirSync(target);
+      else copyFileSync(path, target, constants.COPYFILE_EXCL);
+    }, true);
+    if (JSON.stringify(before) !== JSON.stringify(inventory(copy))) throw new Error('Workspace copy mismatch');
+    const imported = invoke('project-open', ['project', 'open', '--path', copy], 120_000);
+    if (!imported.includes('项目导入成功')) throw new Error('Missing project import success marker');
+    const output = join(copy, 'unpackage', 'resources', 'app-android');
+    if (existsSync(join(copy, 'unpackage'))) throw new Error('Stale output before publish');
+    const log = invoke('compile', ['publish', '--platform', 'APP', '--type', 'appResource', '--project', copy], 600_000);
+    verifyCompileLog(log);
+    for (const path of [join(copy, 'unpackage'), join(copy, 'unpackage', 'resources'), output]) {
+      if (!lstatSync(path).isDirectory()) throw new Error('Unsafe Android output directory');
+    }
+    const artifacts = inspectAndroidOutput(output, source);
+    if (JSON.stringify(before) !== JSON.stringify(inventory(source.root, true))) throw new Error('Original project files changed');
+    const report = { passed: true, workspace, output, hbuilderxVersion: version, commands, artifacts };
+    writeFileSync(join(reports, 'acceptance-report.json'), JSON.stringify(report, null, 2));
+    return report;
+  } catch (error) {
+    writeFileSync(join(reports, 'acceptance-report.json'), JSON.stringify({ passed: false, workspace, commands, failure: error instanceof Error ? error.message : String(error) }, null, 2));
+    throw new Error((error instanceof Error ? error.message : String(error)) + '; reports: ' + reports);
+  }
+}
