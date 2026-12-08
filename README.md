@@ -47,3 +47,18 @@ node dist/cli/index.js doctor --hbuilderx /path/to/HBuilderX
 inspect 只读检查解压后的 HBuilderX 标准项目目录，输出 JSON。支持 JSONC，保留 app-android.distribute 和旧 app.distribute.android 声明，扫描已安装插件及其 Android UTS 原生文件、Maven 依赖、最低 SDK、加密声明和缺失插件依赖。扫描结果不是实际编译使用的依赖清单；不推断最终 APK 包名、渲染模式或有效权限。配置无效返回 1，缺失插件依赖作为报告字段。
 
 doctor 只读检查 Node 版本、JDK 可执行文件、Android SDK 中的 android.jar、aapt2、apksigner，以及 HBuilderX CLI、主程序和 plugins 安装目录。支持 JAVA_HOME、ANDROID_HOME、ANDROID_SDK_ROOT、HBUILDERX_HOME，要求绝对路径；忽略相对 PATH，拒绝当前工作目录内的 Java 程序。未通过返回 1 并仍输出 JSON。不会执行探测到的程序或下载 SDK。检查通过仅表示基础文件布局符合要求，不证明程序真实性、Java/HBuilderX 版本或实际构建兼容性。
+
+## P2 本地 Android SDK 管理
+
+```bash
+node dist/cli/index.js sdk import --file /path/to/sdk.zip
+node dist/cli/index.js sdk list
+node dist/cli/index.js sdk inspect --version 4.87
+node dist/cli/index.js sdk verify --version 4.87
+```
+
+默认注册目录为用户主目录下的 .uxbuilder/sdks，可通过 UXBUILDER_SDK_HOME 指定专用本地目录。仅支持已适配的 Android VDOM 4.87 build 14196；其他版本需要独立适配规则，不猜测版本或渲染模式。可在导入时使用 --sha256 <hex> 对照可信来源的归档哈希。未提供预期哈希时，记录本地计算值，不证明官方来源。原始 ZIP 不保留副本，verify 校验已安装文件清单、SHA256 及内部版本/工具链元数据；注册记录不是签名，不能抵御同时修改文件与清单的攻击。
+
+导入使用 ZIP32 存储/Deflate、严格 UTF-8 文件名（包括未设置标志的 4.87 文件名）、路径安全检查、CRC、数量及大小限制；拒绝加密、ZIP64、符号链接、重复/冲突路径和非 UTF-8 名称。过滤 __MACOSX、.DS_Store、AppleDouble 元数据。归档上限 512 MiB、单条目 128 MiB、展开总量 1 GiB、10000 条目、含隐式目录的 20000 路径、8 MiB 注册清单。对关键 AAR/JAR 检查内部归档结构、AAR manifest、classes.jar 和类文件魔数，不证明二进制真实性。文件权限不从归档继承，不执行 SDK 中的任何程序。注册采用独占锁和同文件系统暂存目录，已注册版本不覆盖；异常终止遗留锁应确认没有导入进程后手工清理。注册目录必须由当前用户独占管理。
+
+仅识别示例工程的 Gradle/AGP/Kotlin 和 Android SDK 声明，不运行 Gradle、不下载依赖、不保证实际构建兼容性。SDK 二进制及原始示例源码不得提交到仓库。
