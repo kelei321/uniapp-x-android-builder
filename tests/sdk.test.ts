@@ -80,7 +80,7 @@ describe('bounded ZIP reader', () => {
     expect(a.file('中文/file').toString()).toBe('hello');
     expect(a.file('stored').toString()).toBe('world');
   });
-  it.each(['../outside', '/absolute', 'C:/drive', 'dir\\file', 'x/../../outside', 'a//b', 'con.txt', 'a/b.', 'a:stream', 'CONIN('rejects unsafe path %s', name => {
+  it.each(['../outside', '/absolute', 'C:/drive', 'dir\\file', 'x/../../outside', 'a//b', 'con.txt', 'a/b.', 'a:stream', 'CONIN$', 'conout$.txt', 'CON .txt'])('rejects unsafe path %s', name => {
     expect(() => new ZipArchive(zip([{ name }]))).toThrow('unsafe path');
   });
   it('rejects duplicate, case-colliding and file/directory conflicts', () => {
@@ -160,96 +160,6 @@ describe('SDK registry and 4.87 adapter', () => {
     expect(() => registry.verify('4.87')).toThrow('layout metadata mismatch');
     writeFileSync(metadata, Buffer.alloc(8 * 1024 ** 2 + 1));
     expect(() => registry.inspect('4.87')).toThrow('oversized SDK file');
-  });
-  it('cleans staging and lock after CRC failure, never publishes partial installations', () => {
-    save([...sdkItems(), { name: 'sdk-fixture/broken', data: Buffer.from('bad'), badCrc: true }]);
-    expect(() => registry.importArchive(source)).toThrow('CRC');
-    expect(readdirSync(registry.root)).toEqual([]);
-    save(); expect(registry.importArchive(source).layout.version).toBe('4.87');
-  });
-  it('does not overwrite a locked registration', () => {
-    save(); mkdirSync(registry.root); writeFileSync(join(registry.root, '.4.87.lock'), 'busy');
-    expect(() => registry.importArchive(source)).toThrow();
-    expect(readdirSync(registry.root)).toEqual(['.4.87.lock']);
-  });
-  it('detects modification, deletion and extra files', () => {
-    save(); registry.importArchive(source);
-    const root = registry.inspect('4.87').root;
-    const file = join(root, 'uniappxnativepackage', 'gradlew');
-    const original = readFileSync(file);
-    writeFileSync(file, 'modified'); expect(() => registry.verify('4.87')).toThrow('SHA256 mismatch');
-    writeFileSync(file, original); writeFileSync(join(root,'extra'), 'extra');
-    expect(() => registry.verify('4.87')).toThrow('inventory');
-    rmSync(join(root,'extra')); rmSync(file);
-    expect(() => registry.verify('4.87')).toThrow('inventory');
-    expect(() => registry.inspect('../outside')).toThrow('Invalid SDK version');
-  });
-  it.skipIf(process.platform === 'win32')('rejects symlinks added to installed payload', () => {
-    save(); registry.importArchive(source);
-    symlinkSync(source, join(registry.inspect('4.87').root,'link'));
-    expect(() => registry.verify('4.87')).toThrow('symlink');
-  });
-  it('exposes CLI import, list, inspect, verify and nonzero errors', () => {
-    save(); vi.stubEnv('UXBUILDER_SDK_HOME', registry.root);
-    expect(runCli(['sdk','import','--file',source], '0.1.0').exitCode).toBe(0);
-    expect(JSON.parse(runCli(['sdk','list'], '0.1.0').stdout)).toHaveLength(1);
-    expect(JSON.parse(runCli(['sdk','inspect','--version','4.87'], '0.1.0').stdout).buildCode).toBe(14196);
-    expect(JSON.parse(runCli(['sdk','verify','--version','4.87'], '0.1.0').stdout).verified).toBe(true);
-    expect(runCli(['sdk','inspect','--version','5.0'], '0.1.0').exitCode).toBe(1);
-    expect(runCli(['sdk','import','--file',source,'--unknown','x'], '0.1.0').exitCode).toBe(1);
-  });
-});
-, 'conout$.txt', 'CON .txt'])('rejects unsafe path %s', name => {
-    expect(() => new ZipArchive(zip([{ name }]))).toThrow('unsafe path');
-  });
-  it('rejects duplicate, case-colliding and file/directory conflicts', () => {
-    for (const names of [['x','x'], ['X','x'], ['x','x/y'], ['x/y','x'], ['é','e\u0301']]) {
-      expect(() => new ZipArchive(zip(names.map(name => ({ name }))))).toThrow('conflicting path');
-    }
-  });
-  it('rejects special modes, encryption, invalid size and missing end record', () => {
-    expect(() => new ZipArchive(zip([{ name: 'link', mode: 0xa1ff }]))).toThrow('special entry');
-    expect(() => new ZipArchive(zip([{ name: 'encrypted', flags: 1 }]))).toThrow('flags');
-    expect(() => new ZipArchive(zip([{ name: 'large', declaredSize: ZIP_LIMITS.entry + 1 }]))).toThrow('size limit');
-    expect(() => new ZipArchive(Buffer.alloc(22))).toThrow('end record');
-  });
-  it('rejects CRC mismatch and inconsistent local path', () => {
-    expect(() => new ZipArchive(zip([{ name: 'x', data: Buffer.from('x'), badCrc: true }])).file('x')).toThrow('CRC');
-    const bytes = zip([{ name: 'x' }]); bytes[30] = 121;
-    expect(() => new ZipArchive(bytes)).toThrow('local name');
-  });
-  it('bounds inflated output to declared entry size', () => {
-    const archive = new ZipArchive(zip([{ name: 'large', data: Buffer.alloc(100), deflate: true, declaredSize: 1 }]));
-    expect(() => archive.file('large')).toThrow();
-  });
-});
-
-describe('SDK registry and 4.87 adapter', () => {
-  it('imports actual-layout fixtures, filters metadata, lists, inspects and verifies', () => {
-    const data = save([...sdkItems(), { name: '__MACOSX/._test' }, { name: 'sdk-fixture/.DS_Store' }, { name: 'sdk-fixture/示例/文件', data: Buffer.from('fixture') }]);
-    const hash = createHash('sha256').update(data).digest('hex');
-    expect(registry.list()).toEqual([]);
-    const record = registry.importArchive(source, hash);
-    expect(record.layout).toMatchObject({ version: '4.87', buildCode: 14196, adapter: 'android-vdom-4.87-14196', toolchain: { gradle: '8.14.3', agp: '8.12.0', kotlin: '2.2.0', appCompileSdk: 34, appTargetSdk: 34, libraryMinSdk: 21 }, compilerPluginCount: 2 });
-    expect(record.files.some(file => file.path === '示例/文件')).toBe(true);
-    expect(record.files.some(file => file.path.includes('.DS_Store') || file.path.includes('__MACOSX'))).toBe(false);
-    expect(registry.list()).toEqual([registry.inspect('4.87')]);
-    expect(registry.verify('4.87')).toMatchObject({ verified: true, archiveSha256: hash });
-    expect(() => registry.importArchive(source)).toThrow('already registered');
-    expect(registry.verify('4.87').verified).toBe(true);
-  });
-  it('supports SDK rooted directly at archive root', () => {
-    save(sdkItems('4.87', ''));
-    expect(registry.importArchive(source).layout.version).toBe('4.87');
-  });
-  it('rejects bad hashes, unsupported runtime, missing required files and foreign roots', () => {
-    save();
-    expect(() => registry.importArchive(source, '0'.repeat(64))).toThrow('SHA256 mismatch');
-    save(sdkItems('5.0')); expect(() => registry.importArchive(source)).toThrow('Unsupported SDK runtime');
-    save(sdkItems().filter(item => !item.name.endsWith('gradlew.bat')));
-    expect(() => registry.importArchive(source)).toThrow('Missing SDK file');
-    save([...sdkItems(), { name: 'outside' }]); expect(() => registry.importArchive(source)).toThrow('outside SDK root');
-    expect(registry.list()).toEqual([]);
   });
   it('cleans staging and lock after CRC failure, never publishes partial installations', () => {
     save([...sdkItems(), { name: 'sdk-fixture/broken', data: Buffer.from('bad'), badCrc: true }]);
