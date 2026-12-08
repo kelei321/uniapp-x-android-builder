@@ -30,7 +30,12 @@ function requireDirectory(path: string, label: string): string {
 }
 
 function requireFile(path: string, label: string): void {
-  const stat = lstatSync(path);
+  let stat;
+  try { stat = lstatSync(path); }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') throw new Error('Missing or invalid ' + label + ': ' + path);
+    throw error;
+  }
   if (!stat.isFile() || stat.isSymbolicLink() || stat.size === 0) throw new Error('Missing or invalid ' + label + ': ' + path);
   accessSync(path, constants.R_OK);
 }
