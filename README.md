@@ -46,4 +46,4 @@ node dist/cli/index.js doctor --hbuilderx /path/to/HBuilderX
 
 inspect 只读检查解压后的 HBuilderX 标准项目目录，输出 JSON。支持 JSONC，保留 app-android.distribute 和旧 app.distribute.android 声明，扫描已安装插件及其 Android UTS 原生文件、Maven 依赖、最低 SDK、加密声明和缺失插件依赖。扫描结果不是实际编译使用的依赖清单；不推断最终 APK 包名、渲染模式或有效权限。配置无效返回 1，缺失插件依赖作为报告字段。
 
-doctor 检查 Node、JDK、Android SDK 基础目录及显式配置的 HBuilderX CLI 路径；支持 JAVA_HOME、ANDROID_HOME、ANDROID_SDK_ROOT、HBUILDERX_HOME。未通过返回 1 并仍输出 JSON。这里只检查基础环境，不验证 HBuilderX/原生 SDK 版本匹配或实际构建能力。不会下载 SDK 或运行项目插件。
+doctor 只读检查 Node 版本、JDK 可执行文件、Android SDK 中的 android.jar、aapt2、apksigner，以及 HBuilderX CLI、主程序和 plugins 安装目录。支持 JAVA_HOME、ANDROID_HOME、ANDROID_SDK_ROOT、HBUILDERX_HOME，要求绝对路径；忽略相对 PATH，拒绝当前工作目录内的 Java 程序。未通过返回 1 并仍输出 JSON。不会执行探测到的程序或下载 SDK。检查通过仅表示基础文件布局符合要求，不证明程序真实性、Java/HBuilderX 版本或实际构建兼容性。
