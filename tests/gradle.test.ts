@@ -109,7 +109,7 @@ describe('Android Gradle offline adapter', () => {
     const f = fixture();
     expect(() => buildAndroidOffline({ sdkVersion: '4.87', androidSdk: f.android, javaHome: f.java, workspace: f.workspace, gradleUserHome: f.gradleHome, platform: 'win32' }, f.registry, runner({ build: 'BUILD FAILED' }))).toThrow('process exited');
     const second = fixture();
-    expect(() => buildAndroidOffline({ sdkVersion: '4.87', androidSdk: second.android, javaHome: second.java, workspace: second.workspace, gradleUserHome: second.gradleHome, platform: 'win32' }, second.registry, runner({ createApk: false }))).toThrow('BUILD SUCCESSFUL');
+    expect(() => buildAndroidOffline({ sdkVersion: '4.87', androidSdk: second.android, javaHome: second.java, workspace: second.workspace, gradleUserHome: second.gradleHome, platform: 'win32' }, second.registry, runner({ createApk: false }))).toThrow('debug APK');
   });
   it('rejects missing Gradle cache root and a wrong cached Gradle version', () => {
     const f = fixture();

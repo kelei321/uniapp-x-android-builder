@@ -55,6 +55,7 @@ function copyTree(source: string, destination: string): void {
 function findGradle(userHome: string, version: string, platform: NodeJS.Platform): { home: string; executable: string } {
   const root = join(userHome, 'wrapper', 'dists', 'gradle-' + version + '-bin');
   if (!existsSync(root)) throw new Error('GRADLE_DISTRIBUTION_NOT_CACHED: Gradle ' + version + ' is not installed in the Gradle wrapper cache');
+  requireDirectory(root, 'Gradle distribution cache');
   const executableName = platform === 'win32' ? 'gradle.bat' : 'gradle';
   const pending: { path: string; depth: number }[] = [{ path: root, depth: 0 }];
   while (pending.length) {
@@ -88,6 +89,9 @@ function workspaceRoot(requested: string, forbidden: string[]): string {
   const normalized = resolve(requested);
   const parent = realpathSync(dirname(normalized));
   const candidate = join(parent, basename(normalized));
+  for (const path of forbidden) {
+    if (within(path, candidate) || within(candidate, path)) throw new Error('Workspace must be separate from SDK, Android SDK, JDK and Gradle cache: ' + path);
+  }
   if (existsSync(candidate)) {
     const stat = lstatSync(candidate);
     if (!stat.isDirectory() || stat.isSymbolicLink()) throw new Error('Unsafe workspace directory: ' + candidate);
@@ -127,15 +131,15 @@ export function buildAndroidOffline(options: GradleOptions, registry: SdkVerifie
   const javac = join(javaHome, 'bin', windows ? 'javac.exe' : 'javac');
   requireFile(java, 'Java executable');
   requireFile(javac, 'JDK compiler');
-  const platformDir = join(androidSdk, 'platforms', 'android-' + sdk.toolchain.appCompileSdk);
+  const platformDir = requireDirectory(join(androidSdk, 'platforms', 'android-' + sdk.toolchain.appCompileSdk), 'Android SDK platform');
   requireFile(join(platformDir, 'android.jar'), 'Android platform android.jar');
-  const buildTools = join(androidSdk, 'build-tools');
+  const buildTools = requireDirectory(join(androidSdk, 'build-tools'), 'Android SDK build-tools');
   const buildToolName = windows ? 'aapt2.exe' : 'aapt2';
   const signerName = windows ? 'apksigner.bat' : 'apksigner';
   const buildToolVersions = readdirSync(buildTools).sort((a, b) => b.localeCompare(a, undefined, { numeric: true }));
   if (!buildToolVersions.some(version => {
     const root = join(buildTools, version);
-    try { requireFile(join(root, buildToolName), 'aapt2'); requireFile(join(root, signerName), 'apksigner'); return true; }
+    try { requireDirectory(root, 'Android SDK build-tools version'); requireFile(join(root, buildToolName), 'aapt2'); requireFile(join(root, signerName), 'apksigner'); return true; }
     catch { return false; }
   })) throw new Error('Android SDK build-tools with aapt2 and apksigner are required');
   const gradleUserHome = requireDirectory(options.gradleUserHome ?? process.env.GRADLE_USER_HOME ?? join(homedir(), '.gradle'), 'Gradle user home');
