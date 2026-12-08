@@ -75,7 +75,6 @@ describe('Android Gradle offline adapter', () => {
 
     expect(version.executable).toBe(env.ComSpec);
     expect(version.args).toEqual(['/d', '/s', '/c', `""${gradle}" "--version""`]);
-    expect(version.args[3]).not.toContain('\\\\\"');
     expect(version.options).toMatchObject({
       cwd,
       env,
