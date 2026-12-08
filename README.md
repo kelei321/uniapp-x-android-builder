@@ -72,3 +72,20 @@ node dist/cli/index.js compile --project "D:\Project\your-app" --hbuilderx "D:\H
 ```
 
 使用绝对路径，工作区父目录必须已存在；仅执行用户指定的可信 HBuilderX 安装。创建唯一命名的独立副本，排除 .git、unpackage 和常见签名文件；在成功和失败时比较原项目文件哈希（含原 unpackage，排除 .git 元数据）。工作区根目录不得为符号链接或位于项目/安装目录内。导入副本后调用 AppResource publish，保留原始字节及 UTF-8 解码日志、JSON 报告和 SHA256 清单。严格检查 CLI 退出码、Android 成功/失败标志、应用身份、Android 阶段编译器版本、非空 Kotlin/UTS 原生产物及已导出插件声明的本地库/Manifest；未导出的已安装插件不推断为实际依赖；该命令可能同时导出 iOS，Android 验收不代表 iOS 成功。超时终止 CLI 不保证 GUI 后台任务同步取消；失败工作区保留用于诊断。不要并行操作同一个 HBuilderX 实例。工作区含私有源码和日志，需由当前用户独占管理，不得提交。仅验证产物，不执行 Gradle 或集成 UTS。PowerShell 实机基线已验证，TypeScript CLI 仍需 Windows 实机验收；macOS/Linux 暂不支持。
+
+
+## P4 Android Gradle 离线构建适配
+
+P4 提供 HBuilderX 4.87 Android VDOM SDK 原生模板的隔离离线构建执行器，用于验证已注册 SDK 的 Gradle 工具链、JDK/Android SDK 环境、Gradle distribution 和本机 Maven 缓存，并构建 SDK 自带的原生示例工程：
+
+```powershell
+node dist/cli/index.js gradle build --sdk-version 4.87 --android-sdk "C:\Android\Sdk" --java-home "C:\Program Files\Java\jdk-17" --workspace "D:\Project\_uxbuilder-gradle" --gradle-user-home "$env:USERPROFILE\.gradle"
+```
+
+- 仅接受 P2 已注册且 verify 通过的 4.87 build 14196 SDK；工具链固定为 Gradle 8.14.3、AGP 8.12.0、Kotlin 2.2.0。
+- 构建前检查 JDK 17+、SDK 平台 android-34、build-tools 的 aapt2/apksigner，以及 Gradle 8.14.3 wrapper distribution 和 Maven dependency cache。
+- 不执行 Gradle Wrapper 下载；从本机 Gradle wrapper distribution cache 直接运行 Gradle，并始终传入 \`--offline\`。未缓存的 Maven 依赖会失败并保留日志，不会自动联网下载。
+- 将已验证 SDK 复制到唯一隔离工作区，写入工作区专属 \`local.properties\`，不修改 P2 注册 SDK。只执行 \`:app:assembleDebug\`，并检查 BUILD SUCCESSFUL 与 APK 文件，报告 APK SHA256。
+- 工作区和报告可能包含 SDK 文件及构建日志，需由当前用户独占管理，不得提交到仓库。SDK、JDK、Android SDK、Gradle 缓存和工作区必须分离。报告记录本地 SDK 注册归档 SHA256；注册校验只证明与本地登记清单一致，不证明官方来源或签名。Gradle 会执行 SDK 工程的构建脚本及本地插件代码，只构建可信来源的 SDK。
+- **P4 当前只构建 4.87 SDK 自带 native 示例工程，不会把 P3 AppResource 装配为业务 APK，也不集成业务 UTS 插件。** AppResource/UTS 插件到 Gradle 模块的映射属于后续 P5；Release 签名与 APK 深度校验属于后续阶段。
+- CI 使用合成目录与注入的进程执行器验证编排、缓存门禁、离线参数和 APK 报告，不下载/提交 SDK 二进制，也不声称 CI 已完成真实 Android 构建。Windows 实机 Gradle 离线构建仍需使用用户本地 SDK 与缓存验收。

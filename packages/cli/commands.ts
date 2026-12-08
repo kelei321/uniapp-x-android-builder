@@ -1,4 +1,5 @@
 import { compileProject } from '../builder-core/compiler.js';
+import { buildAndroidOffline } from '../builder-core/gradle.js';
 import { SdkRegistry } from '../builder-core/sdk/registry.js';
 import { inspectProject } from '../builder-core/project.js';
 import { diagnoseEnvironment } from '../builder-core/doctor.js';
@@ -9,7 +10,7 @@ export interface CliResult {
   stderr: string;
 }
 
-const HELP = 'Usage: uxbuilder [--help | --version | inspect --project <path> | doctor [--hbuilderx <path>] | sdk <import|list|inspect|verify> | compile --project <path> --hbuilderx <path> --workspace <path>]\n\nOptions:\n  -h, --help      Show help\n  -v, --version   Show version\n';
+const HELP = 'Usage: uxbuilder [--help | --version | inspect --project <path> | doctor [--hbuilderx <path>] | sdk <import|list|inspect|verify> | compile --project <path> --hbuilderx <path> --workspace <path> | gradle build --sdk-version <version> --android-sdk <path> --java-home <path> --workspace <path>]\n\nOptions:\n  -h, --help      Show help\n  -v, --version   Show version\n';
 
 export function runCli(args: readonly string[], version: string): CliResult {
   if (args.length === 0 || (args.length === 1 && (args[0] === '--help' || args[0] === '-h'))) {
@@ -19,6 +20,27 @@ export function runCli(args: readonly string[], version: string): CliResult {
     return { exitCode: 0, stdout: `${version}\n`, stderr: '' };
   }
   try {
+    if (args[0] === 'gradle' && args[1] === 'build') {
+      const values = new Map<string, string>();
+      const allowed = new Set(['--sdk-version', '--android-sdk', '--java-home', '--workspace', '--gradle-user-home']);
+      for (let index = 2; index < args.length; index += 2) {
+        const key = args[index];
+        const value = args[index + 1];
+        if (!key || !allowed.has(key) || !value || value.startsWith('--') || values.has(key)) throw new Error('Invalid Gradle build arguments');
+        values.set(key, value);
+      }
+      for (const key of ['--sdk-version', '--android-sdk', '--java-home', '--workspace']) {
+        if (!values.has(key)) throw new Error('Missing required Gradle build argument: ' + key);
+      }
+      const report = buildAndroidOffline({
+        sdkVersion: values.get('--sdk-version')!,
+        androidSdk: values.get('--android-sdk')!,
+        javaHome: values.get('--java-home')!,
+        workspace: values.get('--workspace')!,
+        gradleUserHome: values.get('--gradle-user-home'),
+      });
+      return { exitCode: 0, stdout: JSON.stringify(report, null, 2) + '\n', stderr: '' };
+    }
     if (args[0] === 'compile' && args.length === 7 && args[1] === '--project' && args[3] === '--hbuilderx' && args[5] === '--workspace' && args[2] && args[4] && args[6]) {
       const report = compileProject({ project: args[2], hbuilderx: args[4], workspace: args[6] });
       return { exitCode: 0, stdout: JSON.stringify(report, null, 2) + '\n', stderr: '' };
