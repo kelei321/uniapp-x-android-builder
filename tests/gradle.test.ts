@@ -9,7 +9,7 @@ import { runCli } from '../packages/cli/commands.js';
 
 const roots: string[] = [];
 const layout = {
-  root: '', version: '4.87', buildCode: 14196, adapter: 'android-vdom-4.87-14196',
+  root: '', archiveSha256: 'a'.repeat(64), version: '4.87', buildCode: 14196, adapter: 'android-vdom-4.87-14196',
   toolchain: { gradle: '8.14.3', agp: '8.12.0', kotlin: '2.2.0', appCompileSdk: 34, appTargetSdk: 34, appMinSdk: 24, libraryCompileSdk: 34, libraryMinSdk: 21 },
   verified: true,
 };
@@ -78,7 +78,7 @@ describe('Android Gradle offline adapter', () => {
       workspace: f.workspace, gradleUserHome: f.gradleHome, platform: 'win32',
     }, f.registry, runner({}, seen));
     expect(result.passed).toBe(true);
-    expect(result).toMatchObject({ gradleVersion: '8.14.3', agpVersion: '8.12.0', kotlinVersion: '2.2.0', jdkVersion: '17.0.12', offline: true, task: ':app:assembleDebug' });
+    expect(result).toMatchObject({ sdkArchiveSha256: 'a'.repeat(64), gradleVersion: '8.14.3', agpVersion: '8.12.0', kotlinVersion: '2.2.0', jdkVersion: '17.0.12', offline: true, task: ':app:assembleDebug' });
     expect(result.apkSize).toBeGreaterThan(0);
     expect(result.apkSha256).toMatch(/^[a-f0-9]{64}$/);
     expect(seen[2]).toContain('--offline');

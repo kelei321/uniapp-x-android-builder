@@ -188,7 +188,7 @@ export function buildAndroidOffline(options: GradleOptions, registry: SdkVerifie
   function saveFailure(error: unknown): never {
     const failure = error instanceof Error ? error.message : String(error);
     writeFileSync(join(reports, 'gradle-build-report.json'), JSON.stringify({
-      passed: false, sdkVersion: options.sdkVersion, workspace, project, gradleVersion: sdk.toolchain.gradle,
+      passed: false, sdkVersion: options.sdkVersion, sdkArchiveSha256: sdk.archiveSha256, workspace, project, gradleVersion: sdk.toolchain.gradle,
       androidSdk, javaHome, gradleUserHome, offline: true, task: ':app:assembleDebug', commands, failure,
     }, null, 2));
     throw new Error(failure + '; report: ' + join(reports, 'gradle-build-report.json'));
@@ -220,7 +220,7 @@ export function buildAndroidOffline(options: GradleOptions, registry: SdkVerifie
     requireFile(apk, 'debug APK');
     const apkBytes = readFileSync(apk);
     const report = {
-      passed: true, sdkVersion: options.sdkVersion, sdkBuildCode: sdk.buildCode, workspace, project, apk,
+      passed: true, sdkVersion: options.sdkVersion, sdkBuildCode: sdk.buildCode, sdkArchiveSha256: sdk.archiveSha256, workspace, project, apk,
       apkSize: apkBytes.length, apkSha256: createHash('sha256').update(apkBytes).digest('hex'),
       gradleVersion: sdk.toolchain.gradle, agpVersion: sdk.toolchain.agp, kotlinVersion: sdk.toolchain.kotlin,
       jdkVersion: jdk.version, androidCompileSdk: sdk.toolchain.appCompileSdk,
