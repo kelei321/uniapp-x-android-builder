@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { buildAndroidOffline } from '../packages/builder-core/gradle.js';
 import type { GradleRunner } from '../packages/builder-core/gradle.js';
 import type { SdkRegistry } from '../packages/builder-core/sdk/registry.js';
+import { runCli } from '../packages/cli/commands.js';
 
 const roots: string[] = [];
 const layout = {
@@ -52,7 +53,8 @@ function fixture() {
 }
 function runner(options: { java?: string; gradle?: string; build?: string; createApk?: boolean } = {}, seen: string[] = []): GradleRunner {
   return (executable, args, cwd, env) => {
-    seen.push(args.join(' '));
+    seen.push(executable + ' ' + args.join(' '));
+    if (!env.JAVA_HOME || !env.ANDROID_SDK_ROOT || !env.GRADLE_USER_HOME) throw new Error('Build environment was not forwarded');
     if (args[0] === '-version') return { status: 0, stdout: Buffer.alloc(0), stderr: Buffer.from(options.java ?? 'openjdk version "17.0.12"') };
     if (args[0] === '--version') return { status: 0, stdout: Buffer.from(options.gradle ?? 'Gradle 8.14.3'), stderr: Buffer.alloc(0) };
     if (args.includes(':app:assembleDebug')) {
@@ -65,6 +67,10 @@ function runner(options: { java?: string; gradle?: string; build?: string; creat
 afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }); });
 
 describe('Android Gradle offline adapter', () => {
+  it('validates CLI build options before attempting environment discovery', () => {
+    expect(runCli(['gradle', 'build', '--sdk-version', '4.87'], '0.1.0')).toMatchObject({ exitCode: 1, stderr: expect.stringContaining('Missing required Gradle build argument') });
+    expect(runCli(['gradle', 'build', '--unknown', 'x'], '0.1.0')).toMatchObject({ exitCode: 1, stderr: expect.stringContaining('Invalid Gradle build arguments') });
+  });
   it('verifies 4.87 SDK, builds isolated copy offline and records APK hash', () => {
     const f = fixture(), seen: string[] = [];
     const result = buildAndroidOffline({
