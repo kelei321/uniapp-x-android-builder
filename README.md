@@ -36,3 +36,14 @@ node dist/cli/index.js --version
 ```
 
 CI 在 PR 中执行相同的检查。Android SDK、签名文件及业务项目不得提交到本仓库。
+
+## P1 项目与环境检查
+
+```bash
+node dist/cli/index.js inspect --project /path/to/project
+node dist/cli/index.js doctor --hbuilderx /path/to/HBuilderX
+```
+
+inspect 只读检查解压后的 HBuilderX 标准项目目录，输出 JSON。支持 JSONC，保留 app-android.distribute 和旧 app.distribute.android 声明，扫描已安装插件及其 Android UTS 原生文件、Maven 依赖、最低 SDK、加密声明和缺失插件依赖。扫描结果不是实际编译使用的依赖清单；不推断最终 APK 包名、渲染模式或有效权限。配置无效返回 1，缺失插件依赖作为报告字段。
+
+doctor 检查 Node、JDK、Android SDK 基础目录及显式配置的 HBuilderX CLI 路径；支持 JAVA_HOME、ANDROID_HOME、ANDROID_SDK_ROOT、HBUILDERX_HOME。未通过返回 1 并仍输出 JSON。这里只检查基础环境，不验证 HBuilderX/原生 SDK 版本匹配或实际构建能力。不会下载 SDK 或运行项目插件。
