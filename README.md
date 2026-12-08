@@ -78,9 +78,9 @@ node dist/cli/index.js compile --project "D:\Project\your-app" --hbuilderx "D:\H
 
 P4 提供 HBuilderX 4.87 Android VDOM SDK 原生模板的隔离离线构建执行器，用于验证已注册 SDK 的 Gradle 工具链、JDK/Android SDK 环境、Gradle distribution 和本机 Maven 缓存，并构建 SDK 自带的原生示例工程：
 
-\`\`\`powershell
-node dist/cli/index.js gradle build --sdk-version 4.87 --android-sdk "C:\\Android\\Sdk" --java-home "C:\\Program Files\\Java\\jdk-17" --workspace "D:\\Project\\_uxbuilder-gradle" --gradle-user-home "$env:USERPROFILE\\.gradle"
-\`\`\`
+```powershell
+node dist/cli/index.js gradle build --sdk-version 4.87 --android-sdk "C:\Android\Sdk" --java-home "C:\Program Files\Java\jdk-17" --workspace "D:\Project\_uxbuilder-gradle" --gradle-user-home "$env:USERPROFILE\.gradle"
+```
 
 - 仅接受 P2 已注册且 verify 通过的 4.87 build 14196 SDK；工具链固定为 Gradle 8.14.3、AGP 8.12.0、Kotlin 2.2.0。
 - 构建前检查 JDK 17+、SDK 平台 android-34、build-tools 的 aapt2/apksigner，以及 Gradle 8.14.3 wrapper distribution 和 Maven dependency cache。
