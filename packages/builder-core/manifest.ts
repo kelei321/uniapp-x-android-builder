@@ -9,6 +9,7 @@ export function applyBusinessPermissions(xml: string, declarations: unknown): { 
   }
   // These are the two explicitly documented demo permissions in the 4.87 template.
   for (const name of ['READ_CALENDAR', 'RECORD_AUDIO']) {
+    if (permissions.has('android.permission.' + name)) continue;
     const pattern = new RegExp('<uses-permission\\s+android:name="android\\.permission\\.' + name + '"\\s*/>', 'g');
     xml = xml.replace(pattern, '');
   }
