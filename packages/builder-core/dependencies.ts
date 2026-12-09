@@ -50,10 +50,10 @@ export function planSdkSelection(names: readonly string[], fingerprint: string, 
   if (missingAdvertisingLibraries.length) blockers.push('Incomplete reviewed advertising dependency group');
   const excluded = blockers.length ? [] : [...ADVERTISING_AAR_GROUP];
   const coordinate = 'com.huawei.hms:ads-lite:13.4.66.300';
-  const line = /^[ \\t]*implementation "com\\.huawei\\.hms:ads-lite:13\\.4\\.66\\.300"[ \\t]*\\r?\\n/gm;
+  const line = /^[ \t]*implementation "com\.huawei\.hms:ads-lite:13\.4\.66\.300"[ \t]*\r?\n/gm;
   const matches = [...appGradle.matchAll(line)].length;
   const removedMaven = excluded.length === ADVERTISING_AAR_GROUP.length && matches === 1 ? [coordinate] : [];
-  const retainedMaven = excluded.length === ADVERTISING_AAR_GROUP.length && matches > 0 && matches !== 1 ? [coordinate] : [];
+  const retainedMaven = matches > 0 && removedMaven.length === 0 ? [coordinate] : [];
   return { excluded, blockers, removedMaven, retainedMaven, appGradle: removedMaven.length ? appGradle.replace(line, '') : appGradle };
 }
 
@@ -63,7 +63,7 @@ export function selectSdkLibraries(libRoot: string, modules: readonly string[],
   const hashes = new Map(names.map(name => [name, createHash('sha256').update(readFileSync(join(libRoot, name))).digest('hex')]));
   const fingerprint = createHash('sha256').update(names.map(name => name + '\0' + hashes.get(name) + '\n').join('')).digest('hex');
   const plan = planSdkSelection(names, fingerprint, modules, plugins, sourceTexts, appGradle);
-  const excluded = plan.excluded.map(name => ({ path: 'SDK/libs/' + name, sha256: hashes.get(name)!, reason: 'Reviewed advertising dependency group; no declared feature or detected business reference' }));
+  const excluded = plan.excluded.map(name => ({ path: 'SDK/libs/' + name, sha256: hashes.get(name)!, reason: 'Exact reviewed SDK inventory; business has no declared or source-level ad feature; app-runtime AOLFeature reflection is guarded by Exception handling' }));
   for (const name of plan.excluded) rmSync(join(libRoot, name));
   return { ...plan, excluded, fingerprint, retainedSdkLibraries: names.filter(name => !plan.excluded.includes(name)),
     retainedReason: 'Core, business and unreviewed dependencies retained; cloud/push and shared Getui verification dependencies retained pending closure review' };

@@ -19,7 +19,7 @@ describe('reviewed SDK dependency selection', () => {
     expect(planSdkSelection(names, fingerprint, [], [{ id: 'uni-installApk', dependencies: [], files: [{ target: 'libs/vendor.aar' }] }], [], '').excluded).toEqual([]);
   });
   it('removes only one exact ads-lite declaration and preserves ambiguous declarations', () => {
-    const line = '    implementation "com.huawei.hms:ads-lite:13.4.66.300"\\n';
+    const line = '    implementation "com.huawei.hms:ads-lite:13.4.66.300"\n';
     const single = planSdkSelection(names, fingerprint, ['uni-network'], [], [], line);
     expect(single.removedMaven).toEqual(['com.huawei.hms:ads-lite:13.4.66.300']);
     expect(single.appGradle).toBe('');
