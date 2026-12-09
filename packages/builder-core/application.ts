@@ -1,5 +1,5 @@
-import { lstatSync, readFileSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { lstatSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { asObject, readObject } from './jsonc.js';
 
 function replaceOnce(text: string, pattern: RegExp, replacement: string, label: string): string {
@@ -51,7 +51,7 @@ export function configureApplication(project: string, appId: string, application
       !/^[1-9]\d*$/.test(String(version.code)) || !Number.isSafeInteger(versionCode) || versionCode > 2100000000) {
     throw new Error('Invalid application identity');
   }
-  // A literal manifest label avoids Android string-resource escaping and preserves namespace.
+  // A literal manifest label avoids Android string-resource escaping.
   if (!/^[\p{L}\p{N} ._()-]+$/u.test(name)) throw new Error('Unsupported application label');
   const gradlePath = join(project, 'app/build.gradle');
   const manifestPath = join(project, 'app/src/main/AndroidManifest.xml');
@@ -63,6 +63,9 @@ export function configureApplication(project: string, appId: string, application
       !/^package com\.example\.uniappx_native_package\s*$/m.test(launcher) ||
       !launcher.includes('UniAppXSDK.start(null, this@MainActivity)') ||
       !launcher.includes('R.layout.main_activity')) throw new Error('Unexpected SDK launcher template');
+  // The 4.87 runtime reflects <applicationId>.BuildConfig for pages, components,
+  // providers and hooks, so the app namespace must match the installed package.
+  gradle = replaceOnce(gradle, /^[ \t]*namespace\s+['"]com\.example\.uniappx_native_package['"][ \t]*$/gm, '    namespace "' + applicationId + '"', 'namespace');
   gradle = replaceOnce(gradle, /^([ \t]*)applicationId\s+"com\.example\.uniappx_native_package"\s*$/gm, '        applicationId "' + applicationId + '"', 'applicationId');
   gradle = replaceOnce(gradle, /^[ \t]*versionCode\s+1[ \t]*$/gm, '        versionCode ' + versionCode, 'versionCode');
   gradle = replaceOnce(gradle, /^[ \t]*versionName\s+"1\.0"[ \t]*$/gm, '        versionName "' + versionName + '"', 'versionName');
@@ -71,7 +74,7 @@ export function configureApplication(project: string, appId: string, application
   xml = mergeLabelReplacement(xml);
   // Keep the SDK-supported start API, but remove the demo UI and return-to-demo behavior.
   const activity = [
-    'package com.example.uniappx_native_package',
+    'package ' + applicationId,
     '',
     'import android.os.Bundle',
     'import androidx.appcompat.app.AppCompatActivity',
@@ -90,6 +93,9 @@ export function configureApplication(project: string, appId: string, application
   ].join('\n');
   writeFileSync(gradlePath, gradle);
   writeFileSync(manifestPath, xml);
-  writeFileSync(launcherPath, activity);
+  const businessLauncherPath = join(project, 'app/src/main/java', ...applicationId.split('.'), 'MainActivity.kt');
+  mkdirSync(dirname(businessLauncherPath), { recursive: true });
+  writeFileSync(businessLauncherPath, activity);
+  if (businessLauncherPath !== launcherPath) rmSync(launcherPath);
   return { applicationId, name, versionName, versionCode, launcherConfigured: true };
 }

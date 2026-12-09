@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -25,10 +25,10 @@ function fixture() {
 afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }); });
 
 describe('4.87 application identity', () => {
-  it('configures identity and launcher without changing the native namespace', () => {
+  it('aligns app namespace and launcher with applicationId for SDK BuildConfig reflection', () => {
     const f = fixture();
     expect(configureApplication(f.project, id, 'example.business')).toEqual({ applicationId: 'example.business', name: '测试应用', versionName: '1.2.3', versionCode: 123, launcherConfigured: true });
-    expect(f.read(gradlePath)).toContain('namespace "com.example.uniappx_native_package"');
+    expect(f.read(gradlePath)).toContain('namespace "example.business"');
     expect(f.read(gradlePath)).toContain('applicationId "example.business"');
     expect(f.read(gradlePath)).toContain('versionCode 123');
     expect(f.read(gradlePath)).toContain('versionName "1.2.3"');
@@ -36,8 +36,18 @@ describe('4.87 application identity', () => {
     expect(f.read(xmlPath)).toContain('xmlns:tools="http://schemas.android.com/tools"');
     expect(f.read(xmlPath)).toContain('tools:replace="android:label"');
     expect(f.read(xmlPath)).not.toContain('tools:node="replace"');
+    const launcher = f.read('app/src/main/java/example/business/MainActivity.kt');
+    expect(launcher).toContain('package example.business\n');
+    expect(launcher).toContain('UniAppXSDK.start(null, this)');
+    expect(launcher).not.toContain('R.layout.main_activity');
+    expect(existsSync(join(f.project, launcherPath))).toBe(false);
+  });
+  it('keeps the launcher when applicationId already matches the SDK namespace', () => {
+    const f = fixture();
+    configureApplication(f.project, id, 'com.example.uniappx_native_package');
+    expect(f.read(gradlePath)).toContain('namespace "com.example.uniappx_native_package"');
+    expect(f.read(launcherPath)).toContain('package com.example.uniappx_native_package\n');
     expect(f.read(launcherPath)).toContain('UniAppXSDK.start(null, this)');
-    expect(f.read(launcherPath)).not.toContain('R.layout.main_activity');
   });
   it('merges application label replacement with existing rules without changing other nodes', () => {
     const f = fixture();

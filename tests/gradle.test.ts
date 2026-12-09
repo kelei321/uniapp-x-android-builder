@@ -206,6 +206,8 @@ describe('P5 business offline build integration', () => {
     const delegate = runner({}, seen);
     const verifyRunner: GradleRunner = (executable, args, cwd, env, timeout, platform) => {
       expect(readFileSync(join(cwd, 'app/build.gradle'), 'utf8')).toContain('applicationId "example.business"');
+      expect(readFileSync(join(cwd, 'app/build.gradle'), 'utf8')).toContain('namespace "example.business"');
+      expect(readFileSync(join(cwd, 'app/src/main/java/example/business/MainActivity.kt'), 'utf8')).toContain('package example.business\n');
       const manifest = readFileSync(join(cwd, 'app/src/main/AndroidManifest.xml'), 'utf8');
       for (const name of ['PUSH_APPID', 'GETUI_APPID', 'GY_APP_ID']) {
         expect(manifest).toContain('<meta-data android:name="' + name + '" tools:node="remove"/>');
