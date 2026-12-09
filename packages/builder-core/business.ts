@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { cpSync, lstatSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { configureApplication } from './application.js';
+import { configureIcons } from './icons.js';
 import { asObject, readObject } from './jsonc.js';
 import { applyBusinessPermissions } from './manifest.js';
 import { filterRuntimeRegistrations, pruneSampleModules, stripDemoLaunchSchemes, stripDemoPushPlaceholders } from './runtime.js';
@@ -14,7 +15,8 @@ const sampleSources = new Set(['index.kt', 'pages', 'components', 'uni_modules',
 /** Apply the staged application to the same private SDK copy used for UTS modules.
  * The 4.87 sample source tree is entirely generated business code, not the SDK runtime.
  */
-export function assembleBusinessProject(options: { output: string; workspace: string; applicationId?: string }, registry: Pick<SdkRegistry, 'verify'> = new SdkRegistry()) {
+export function assembleBusinessProject(options: { output: string; workspace: string; applicationId?: string; iconRoot?: string }, registry: Pick<SdkRegistry, 'verify'> = new SdkRegistry()) {
+  if (options.iconRoot !== undefined && options.applicationId === undefined) throw new Error('Icon root requires applicationId');
   const uts = integrateUtsModules(options, registry);
   const main = join(uts.project, 'uniappx', 'src', 'main');
   const staged = join(uts.overlay, 'uniappx', 'src', 'main');
@@ -62,6 +64,7 @@ export function assembleBusinessProject(options: { output: string; workspace: st
     writeFileSync(manifestPath, manifest.replace(marker, (_, prefix: string, suffix: string) => prefix + uts.appId + suffix));
     const identity = options.applicationId === undefined ? undefined : configureApplication(uts.project, uts.appId, options.applicationId);
     let permissions: string[] | undefined;
+    let icons: ReturnType<typeof configureIcons> | undefined;
     let runtimeConfiguration: { removedModules: string[]; retainedRegistrations: Record<string, string[]> } | undefined;
     if (identity) {
       const exported = readObject(join(apps, uts.appId, 'www/manifest.json'));
@@ -83,15 +86,16 @@ export function assembleBusinessProject(options: { output: string; workspace: st
       writeFileSync(uniGradlePath, pruned.uni);
       writeFileSync(appManifestPath, appXml);
       writeFileSync(manifestPath, uniXml);
+      if (options.iconRoot !== undefined) icons = configureIcons(uts.project, options.iconRoot, asObject(distribute.icons, 'Android icons'));
       permissions = result.permissions;
       runtimeConfiguration = { removedModules: pruned.removedModules, retainedRegistrations: registrations.retained };
     }
     registry.verify('4.87');
     const report = {
       ...uts, buildReady: false, overlayApplied: true, ...(identity ?? {}), ...(permissions === undefined ? {} : { declaredPermissions: permissions }),
-      ...(runtimeConfiguration === undefined ? {} : { runtimeConfiguration }),
+      ...(runtimeConfiguration === undefined ? {} : { runtimeConfiguration }), ...(icons === undefined ? {} : { icons }),
       kotlinCount: Object.keys(sourceHashes).length, resourceCount: Object.keys(resourceHashes).length,
-      pending: [...(identity ? [] : ['application launcher and identity']), 'application icon configuration', 'SDK library and Maven dependency selection', 'merged manifest and runtime verification', 'offline Gradle build'],
+      pending: [...(identity ? [] : ['application launcher and identity']), ...(icons ? [] : ['application icon configuration']), 'SDK library and Maven dependency selection', 'merged manifest and runtime verification', 'offline Gradle build'],
     };
     writeFileSync(reportPath, JSON.stringify(report, null, 2), { flag: 'wx' });
     return report;
