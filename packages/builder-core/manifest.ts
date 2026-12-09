@@ -43,3 +43,54 @@ export function scopeLibraryTheme(xml: string): string {
   const body = xml.slice(start, end).replace(activity, () => scoped);
   return xml.slice(0, application.index!) + application[0].replace(theme[0], '') + body + xml.slice(end);
 }
+
+const adProvider = 'io.dcloud.openapi.base.service.provider.DCloudAdFileProvider';
+const coreProvider = 'io.dcloud.uniapp.util.DCFileProvider';
+
+function attr(tag: string, key: string): string | undefined {
+  return new RegExp('\\s+' + key + '\\s*=\\s*(["\'])([^"\']*)\\1').exec(tag)?.[2];
+}
+
+export function inspectProviderAuthorities(xml: string, applicationId: string, source: string) {
+  const clean = xml.replace(/<!--[\s\S]*?-->/g, '');
+  const namespace = attr(/<manifest\b[^>]*>/.exec(clean)?.[0] ?? '', 'package');
+  return [...clean.matchAll(/<provider(?=\s|\/?>)[^>]*>/g)].flatMap(match => {
+    const tag = match[0];
+    if (attr(tag, 'tools:node') === 'remove') return [];
+    const raw = attr(tag, 'android:name');
+    const authorities = attr(tag, 'android:authorities');
+    if (!raw || !authorities) return [];
+    const name = namespace && raw.startsWith('.') ? namespace + raw : namespace && !raw.includes('.') ? namespace + '.' + raw : raw;
+    return authorities.replace(/\$\{applicationId\}/g, applicationId).split(';').map(authority => ({ authority: authority.trim(), name, source }));
+  });
+}
+
+export function assertUniqueProviderAuthorities(providers: ReturnType<typeof inspectProviderAuthorities>): void {
+  const seen = new Map<string, (typeof providers)[number]>();
+  for (const provider of providers) {
+    if (!provider.authority || /\$\{/.test(provider.authority)) continue;
+    const prior = seen.get(provider.authority);
+    if (prior && prior.name !== provider.name) {
+      throw new Error('Duplicate provider authority: ' + provider.authority + ' (' + prior.name + ' from ' + prior.source + '; ' + provider.name + ' from ' + provider.source + ')');
+    }
+    seen.set(provider.authority, provider);
+  }
+}
+
+/** Suppress only the confirmed unused advertising provider, never rename the runtime authority. */
+export function resolveSdkProviderConflict(xml: string, declared: Record<string, unknown>, providers: ReturnType<typeof inspectProviderAuthorities>, applicationId: string) {
+  const authority = applicationId + '.dc.fileprovider';
+  const core = providers.filter(p => p.name === coreProvider && p.authority === authority && p.source === 'app-runtime-release.aar');
+  const ad = providers.filter(p => p.name === adProvider && p.authority === authority && p.source === 'uniad-native-release.aar');
+  const removedProviders: string[] = [];
+  const advertising = Object.keys(declared).some(key => /^(?:uni-ad(?:-|$)|uniad)/i.test(key));
+  if (core.length === 1 && ad.length === 1 && !advertising) {
+    if (inspectProviderAuthorities(xml, applicationId, 'app').some(p => p.name === adProvider)) throw new Error('Explicit advertising provider requires dependency review');
+    const application = /<\/application\s*>/g;
+    if ([...xml.matchAll(application)].length !== 1 || !/xmlns:tools\s*=\s*["']http:\/\/schemas.android.com\/tools["']/.test(xml)) throw new Error('Unexpected SDK application manifest for provider resolution');
+    xml = xml.replace(application, close => '    <provider android:name="' + adProvider + '" tools:node="remove"/>\n    ' + close);
+    removedProviders.push(adProvider);
+  }
+  assertUniqueProviderAuthorities(providers.filter(p => !removedProviders.includes(p.name) || p.source !== 'uniad-native-release.aar'));
+  return { xml, removedProviders };
+}

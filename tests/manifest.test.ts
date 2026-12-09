@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { applyBusinessPermissions, scopeLibraryTheme } from '../packages/builder-core/manifest.js';
+import { applyBusinessPermissions, scopeLibraryTheme, inspectProviderAuthorities, resolveSdkProviderConflict, assertUniqueProviderAuthorities } from '../packages/builder-core/manifest.js';
 
 const sdk = '<manifest xmlns:android="http://schemas.android.com/apk/res/android">' +
   '<uses-permission android:name="android.permission.READ_CALENDAR"/>' +
@@ -40,5 +40,31 @@ describe('4.87 business manifest transformations', () => {
     expect(scopeLibraryTheme(xml)).not.toContain('@style/Library');
     expect(() => scopeLibraryTheme('<manifest><application android:theme="@style/X"><activity android:name=".A"/><activity android:name=".B"/></application></manifest>')).toThrow('Unsupported themed UTS activity');
     expect(() => scopeLibraryTheme('<manifest><application android:theme="@style/X"><provider android:name=".Provider"/></application></manifest>')).toThrow('Unsupported themed UTS application');
+  });
+});
+
+describe('4.87 provider authority collision', () => {
+  const app = '<manifest xmlns:tools="http://schemas.android.com/tools"><application></application></manifest>';
+  const authority = '$' + '{applicationId}.dc.fileprovider';
+  const provider = (name: string, value = authority) => '<manifest><application><provider android:name="' + name + '" android:authorities="' + value + '"/></application></manifest>';
+  const core = inspectProviderAuthorities(provider('io.dcloud.uniapp.util.DCFileProvider'), 'example.app', 'app-runtime-release.aar');
+  const ad = inspectProviderAuthorities(provider('io.dcloud.openapi.base.service.provider.DCloudAdFileProvider'), 'example.app', 'uniad-native-release.aar');
+  it('suppresses only the known advertising provider when ads are not declared', () => {
+    const result = resolveSdkProviderConflict(app, {}, [...core, ...ad], 'example.app');
+    expect(result.removedProviders).toEqual(['io.dcloud.openapi.base.service.provider.DCloudAdFileProvider']);
+    expect(result.xml).toContain('<provider android:name="io.dcloud.openapi.base.service.provider.DCloudAdFileProvider" tools:node="remove"/>');
+    expect(result.xml).not.toContain('DCFileProvider" tools:node="remove"');
+    expect(core[0]?.authority).toBe('example.app.dc.fileprovider');
+  });
+  it('rejects the collision instead of removing a provider used by declared ads', () => {
+    expect(() => resolveSdkProviderConflict(app, { 'uni-ad': {} }, [...core, ...ad], 'example.app')).toThrow('Duplicate provider authority');
+  });
+  it('checks semicolon-separated authorities and rejects unrelated collisions', () => {
+    const others = inspectProviderAuthorities(provider('example.Other', 'one;example.app.dc.fileprovider'), 'example.app', 'plugin');
+    expect(() => assertUniqueProviderAuthorities([...core, ...others])).toThrow('example.Other from plugin');
+    expect(() => assertUniqueProviderAuthorities([...core, ...core])).not.toThrow();
+  });
+  it('does not suppress a provider from an unverified source', () => {
+    expect(() => resolveSdkProviderConflict(app, {}, [...core, ...ad.map(p => ({ ...p, source: 'other.aar' }))], 'example.app')).toThrow('Duplicate provider authority');
   });
 });

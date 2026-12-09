@@ -4,7 +4,8 @@ import { join } from 'node:path';
 import { configureApplication } from './application.js';
 import { configureIcons } from './icons.js';
 import { asObject, readObject } from './jsonc.js';
-import { applyBusinessPermissions } from './manifest.js';
+import { applyBusinessPermissions, inspectProviderAuthorities, resolveSdkProviderConflict } from './manifest.js';
+import { ZipArchive } from './sdk/zip.js';
 import { filterRuntimeRegistrations, pruneSampleModules, stripDemoLaunchSchemes, stripDemoPushPlaceholders } from './runtime.js';
 import { integrateUtsModules } from './uts.js';
 import { SdkRegistry } from './sdk/registry.js';
@@ -63,6 +64,7 @@ export function assembleBusinessProject(options: { output: string; workspace: st
         JSON.stringify(resourceHashes) !== JSON.stringify(hashes(apps))) throw new Error('Business overlay hash mismatch');
     writeFileSync(manifestPath, manifest.replace(marker, (_, prefix: string, suffix: string) => prefix + uts.appId + suffix));
     const identity = options.applicationId === undefined ? undefined : configureApplication(uts.project, uts.appId, options.applicationId);
+    let dependencySelection: { retainedSdkLibraries: string[]; removedProviders: string[]; reason: string } | undefined;
     let permissions: string[] | undefined;
     let icons: ReturnType<typeof configureIcons> | undefined;
     let runtimeConfiguration: { removedModules: string[]; retainedRegistrations: Record<string, string[]> } | undefined;
@@ -79,7 +81,25 @@ export function assembleBusinessProject(options: { output: string; workspace: st
       const pruned = pruneSampleModules(readFileSync(settingsPath, 'utf8'), readFileSync(appGradlePath, 'utf8'),
         readFileSync(uniGradlePath, 'utf8'), uts.modules.map(module => module.id));
       const registrations = filterRuntimeRegistrations(pruned.app, declared);
-      const appXml = stripDemoPushPlaceholders(readFileSync(appManifestPath, 'utf8'), declared);
+      let appXml = stripDemoPushPlaceholders(readFileSync(appManifestPath, 'utf8'), declared);
+      const sdkLibs = join(uts.project, '..', 'SDK', 'libs');
+      const retainedSdkLibraries = readdirSync(sdkLibs).filter(name => /\.(aar|jar)$/i.test(name)).sort();
+      const providers = retainedSdkLibraries.filter(name => name.endsWith('.aar')).flatMap(name => {
+        const archive = new ZipArchive(readFileSync(join(sdkLibs, name)));
+        return inspectProviderAuthorities(archive.file('AndroidManifest.xml').toString('utf8'), identity.applicationId, name);
+      });
+      providers.push(...inspectProviderAuthorities(appXml, identity.applicationId, 'app'));
+      providers.push(...inspectProviderAuthorities(result.xml, identity.applicationId, 'uniappx'));
+      for (const module of uts.modules) {
+        providers.push(...inspectProviderAuthorities(readFileSync(join(uts.project, module.id, 'src/main/AndroidManifest.xml'), 'utf8'), identity.applicationId, module.id));
+        for (const file of module.files.filter(file => file.target.startsWith('libs/') && file.target.endsWith('.aar'))) {
+          const aar = new ZipArchive(readFileSync(join(uts.project, module.id, file.target)));
+          providers.push(...inspectProviderAuthorities(aar.file('AndroidManifest.xml').toString('utf8'), identity.applicationId, module.id + '/' + file.target));
+        }
+      }
+      const resolution = resolveSdkProviderConflict(appXml, { ...declared, ...Object.fromEntries(uts.modules.map(module => [module.id, true])) }, providers, identity.applicationId);
+      appXml = resolution.xml;
+      dependencySelection = { retainedSdkLibraries, removedProviders: resolution.removedProviders, reason: 'Retained pending complete SDK and Maven transitive dependency review; only confirmed unused advertising provider suppressed' };
       const uniXml = stripDemoLaunchSchemes(result.xml);
       writeFileSync(settingsPath, pruned.settings);
       writeFileSync(appGradlePath, registrations.gradle);
@@ -92,7 +112,7 @@ export function assembleBusinessProject(options: { output: string; workspace: st
     }
     registry.verify('4.87');
     const report = {
-      ...uts, buildReady: false, overlayApplied: true, ...(identity ?? {}), ...(permissions === undefined ? {} : { declaredPermissions: permissions }),
+      ...uts, ...(dependencySelection ? { dependencySelection } : {}), buildReady: false, overlayApplied: true, ...(identity ?? {}), ...(permissions === undefined ? {} : { declaredPermissions: permissions }),
       ...(runtimeConfiguration === undefined ? {} : { runtimeConfiguration }), ...(icons === undefined ? {} : { icons }),
       kotlinCount: Object.keys(sourceHashes).length, resourceCount: Object.keys(resourceHashes).length,
       pending: [...(identity ? [] : ['application launcher and identity']), ...(icons ? [] : ['application icon configuration']), 'SDK library and Maven dependency selection', 'merged manifest and runtime verification', 'offline Gradle build'],
