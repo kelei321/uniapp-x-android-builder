@@ -1,0 +1,72 @@
+import { createHash } from 'node:crypto';
+import { cpSync, lstatSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { integrateUtsModules } from './uts.js';
+import { SdkRegistry } from './sdk/registry.js';
+
+const sampleId = '__UNI__HelloUniAppX';
+const sampleSources = new Set(['index.kt', 'pages', 'components', 'uni_modules', 'uniCloud', 'node-modules']);
+
+/** Apply the staged application to the same private SDK copy used for UTS modules.
+ * The 4.87 sample source tree is entirely generated business code, not the SDK runtime.
+ */
+export function assembleBusinessProject(options: { output: string; workspace: string }, registry: Pick<SdkRegistry, 'verify'> = new SdkRegistry()) {
+  const uts = integrateUtsModules(options, registry);
+  const main = join(uts.project, 'uniappx', 'src', 'main');
+  const staged = join(uts.overlay, 'uniappx', 'src', 'main');
+  const java = join(main, 'java');
+  const apps = join(main, 'assets', 'apps');
+  const manifestPath = join(main, 'AndroidManifest.xml');
+  const reportPath = join(uts.workspace, 'business-report.json');
+  function inspectTree(path: string): void {
+    const stat = lstatSync(path);
+    if (stat.isDirectory()) {
+      for (const name of readdirSync(path)) inspectTree(join(path, name));
+    } else if (!stat.isFile()) throw new Error('Unsafe business overlay entry: ' + path);
+  }
+  function hashes(root: string, relative = ''): Record<string, string> {
+    const result: Record<string, string> = {};
+    for (const name of readdirSync(join(root, relative)).sort()) {
+      const path = relative ? relative + '/' + name : name;
+      const full = join(root, path);
+      if (lstatSync(full).isDirectory()) Object.assign(result, hashes(root, path));
+      else result[path] = createHash('sha256').update(readFileSync(full)).digest('hex');
+    }
+    return result;
+  }
+  try {
+    for (const path of [main, staged]) inspectTree(path);
+    if (readdirSync(apps).join(',') !== sampleId ||
+        readdirSync(java).some(name => !sampleSources.has(name)) ||
+        !/^package\s+uni\.UNIHelloUniAppX\s*$/m.test(readFileSync(join(java, 'index.kt'), 'utf8'))) {
+      throw new Error('Unexpected 4.87 sample business tree; refusing replacement');
+    }
+    const manifest = readFileSync(manifestPath, 'utf8');
+    const marker = /(<meta-data\s+android:name="DCLOUD_UNI_APPID"\s+android:value=")__UNI__HelloUniAppX(")/g;
+    if ([...manifest.matchAll(marker)].length !== 1) throw new Error('Unexpected SDK AppID registration');
+    const sourceJava = join(staged, 'java');
+    const sourceApps = join(staged, 'assets', 'apps');
+    if (readdirSync(sourceApps).join(',') !== uts.appId) throw new Error('Unexpected staged application identity');
+    const sourceHashes = hashes(sourceJava);
+    const resourceHashes = hashes(sourceApps);
+    rmSync(java, { recursive: true });
+    rmSync(apps, { recursive: true });
+    cpSync(sourceJava, java, { recursive: true, force: false, errorOnExist: true });
+    cpSync(sourceApps, apps, { recursive: true, force: false, errorOnExist: true });
+    if (JSON.stringify(sourceHashes) !== JSON.stringify(hashes(java)) ||
+        JSON.stringify(resourceHashes) !== JSON.stringify(hashes(apps))) throw new Error('Business overlay hash mismatch');
+    writeFileSync(manifestPath, manifest.replace(marker, (_, prefix: string, suffix: string) => prefix + uts.appId + suffix));
+    registry.verify('4.87');
+    const report = {
+      ...uts, buildReady: false, overlayApplied: true,
+      kotlinCount: Object.keys(sourceHashes).length, resourceCount: Object.keys(resourceHashes).length,
+      pending: ['application launcher and identity', 'manifest and runtime configuration', 'offline Gradle build'],
+    };
+    writeFileSync(reportPath, JSON.stringify(report, null, 2), { flag: 'wx' });
+    return report;
+  } catch (error) {
+    const failure = error instanceof Error ? error.message : String(error);
+    writeFileSync(reportPath, JSON.stringify({ passed: false, buildReady: false, project: uts.project, failure }, null, 2), { flag: 'wx' });
+    throw new Error(failure + '; report: ' + reportPath);
+  }
+}

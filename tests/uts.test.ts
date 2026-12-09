@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
+import { assembleBusinessProject } from '../packages/builder-core/business.js';
 import { integrateUtsModules } from '../packages/builder-core/uts.js';
 import type { SdkRegistry } from '../packages/builder-core/sdk/registry.js';
 
@@ -93,5 +94,42 @@ describe('4.87 UTS module integration', () => {
     f.plugin('demo-scanner', 'config.json', '{}');
     rmSync(join(f.output, 'uni_modules/demo-scanner/utssdk/app-android/src/index.kt'));
     expect(() => integrateUtsModules(f, f.registry)).toThrow('Missing UTS Kotlin entry');
+  });
+});
+
+describe('4.87 isolated business overlay application', () => {
+  function businessFixture() {
+    const f = fixture();
+    put(f.project, 'uniappx/src/main/java/index.kt', 'package uni.UNIHelloUniAppX\n');
+    put(f.project, 'uniappx/src/main/java/pages/sample.kt', '// sample page');
+    put(f.project, 'uniappx/src/main/assets/apps/__UNI__HelloUniAppX/www/manifest.json', '{}');
+    put(f.project, 'uniappx/src/main/AndroidManifest.xml', '<manifest><application><meta-data android:name="DCLOUD_UNI_APPID" android:value="__UNI__HelloUniAppX" /></application></manifest>');
+    put(f.project, 'app/src/main/java/Launcher.kt', '// launcher');
+    return f;
+  }
+  it('replaces sample assets and Kotlin in the UTS project without touching the registered template', () => {
+    const f = businessFixture();
+    const result = assembleBusinessProject(f, f.registry);
+    expect(result).toMatchObject({ passed: true, buildReady: false, overlayApplied: true, kotlinCount: 1, resourceCount: 1 });
+    expect(existsSync(join(result.project, 'uniappx/src/main/java/pages/sample.kt'))).toBe(false);
+    expect(existsSync(join(result.project, 'uniappx/src/main/assets/apps/__UNI__HelloUniAppX'))).toBe(false);
+    expect(readFileSync(join(result.project, 'uniappx/src/main/java/index.kt'), 'utf8')).toBe('package uni.UNITEST123\n');
+    expect(existsSync(join(result.project, 'uniappx/src/main/assets/apps/__UNI__TEST123/www/manifest.json'))).toBe(true);
+    expect(readFileSync(join(result.project, 'uniappx/src/main/AndroidManifest.xml'), 'utf8')).toContain('android:value="__UNI__TEST123"');
+    expect(existsSync(join(result.project, 'demo-scanner/src/main/java/index.kt'))).toBe(true);
+    expect(readFileSync(join(result.project, 'app/src/main/java/Launcher.kt'), 'utf8')).toBe('// launcher');
+    expect(existsSync(join(f.project, 'uniappx/src/main/java/pages/sample.kt'))).toBe(true);
+    expect(JSON.parse(readFileSync(join(result.workspace, 'business-report.json'), 'utf8'))).toEqual(result);
+  });
+  it('rejects an unknown sample source before deleting it', () => {
+    const f = businessFixture();
+    put(f.project, 'uniappx/src/main/java/Runtime.kt', '// unknown runtime');
+    expect(() => assembleBusinessProject(f, f.registry)).toThrow('Unexpected 4.87 sample business tree');
+    expect(existsSync(join(f.project, 'uniappx/src/main/java/Runtime.kt'))).toBe(true);
+  });
+  it('rejects an unexpected AppID registration', () => {
+    const f = businessFixture();
+    put(f.project, 'uniappx/src/main/AndroidManifest.xml', '<manifest/>');
+    expect(() => assembleBusinessProject(f, f.registry)).toThrow('Unexpected SDK AppID registration');
   });
 });
