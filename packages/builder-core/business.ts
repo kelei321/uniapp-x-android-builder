@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { cpSync, lstatSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { configureApplication } from './application.js';
 import { integrateUtsModules } from './uts.js';
 import { SdkRegistry } from './sdk/registry.js';
 
@@ -10,7 +11,7 @@ const sampleSources = new Set(['index.kt', 'pages', 'components', 'uni_modules',
 /** Apply the staged application to the same private SDK copy used for UTS modules.
  * The 4.87 sample source tree is entirely generated business code, not the SDK runtime.
  */
-export function assembleBusinessProject(options: { output: string; workspace: string }, registry: Pick<SdkRegistry, 'verify'> = new SdkRegistry()) {
+export function assembleBusinessProject(options: { output: string; workspace: string; applicationId?: string }, registry: Pick<SdkRegistry, 'verify'> = new SdkRegistry()) {
   const uts = integrateUtsModules(options, registry);
   const main = join(uts.project, 'uniappx', 'src', 'main');
   const staged = join(uts.overlay, 'uniappx', 'src', 'main');
@@ -56,11 +57,12 @@ export function assembleBusinessProject(options: { output: string; workspace: st
     if (JSON.stringify(sourceHashes) !== JSON.stringify(hashes(java)) ||
         JSON.stringify(resourceHashes) !== JSON.stringify(hashes(apps))) throw new Error('Business overlay hash mismatch');
     writeFileSync(manifestPath, manifest.replace(marker, (_, prefix: string, suffix: string) => prefix + uts.appId + suffix));
+    const identity = options.applicationId === undefined ? undefined : configureApplication(uts.project, uts.appId, options.applicationId);
     registry.verify('4.87');
     const report = {
-      ...uts, buildReady: false, overlayApplied: true,
+      ...uts, buildReady: false, overlayApplied: true, ...(identity ?? {}),
       kotlinCount: Object.keys(sourceHashes).length, resourceCount: Object.keys(resourceHashes).length,
-      pending: ['application launcher and identity', 'manifest and runtime configuration', 'offline Gradle build'],
+      pending: [...(identity ? [] : ['application launcher and identity']), 'manifest and runtime configuration', 'offline Gradle build'],
     };
     writeFileSync(reportPath, JSON.stringify(report, null, 2), { flag: 'wx' });
     return report;
