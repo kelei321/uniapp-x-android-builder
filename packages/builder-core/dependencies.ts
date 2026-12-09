@@ -64,7 +64,8 @@ export function selectSdkLibraries(libRoot: string, modules: readonly string[],
   const fingerprint = createHash('sha256').update(names.map(name => name + '\0' + hashes.get(name) + '\n').join('')).digest('hex');
   const plan = planSdkSelection(names, fingerprint, modules, plugins, sourceTexts, appGradle);
   const excluded = plan.excluded.map(name => ({ path: 'SDK/libs/' + name, sha256: hashes.get(name)!, reason: 'Exact reviewed SDK inventory; business has no declared or source-level ad feature; app-runtime AOLFeature reflection is guarded by Exception handling' }));
+  const excludedNames = new Set<string>(plan.excluded);
   for (const name of plan.excluded) rmSync(join(libRoot, name));
-  return { ...plan, excluded, fingerprint, retainedSdkLibraries: names.filter(name => !plan.excluded.includes(name)),
+  return { ...plan, excluded, fingerprint, retainedSdkLibraries: names.filter(name => !excludedNames.has(name)),
     retainedReason: 'Core, business and unreviewed dependencies retained; cloud/push and shared Getui verification dependencies retained pending closure review' };
 }
