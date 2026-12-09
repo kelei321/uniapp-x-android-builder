@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { configureApplication } from './application.js';
 import { asObject, readObject } from './jsonc.js';
 import { applyBusinessPermissions } from './manifest.js';
+import { filterRuntimeRegistrations, pruneSampleModules, stripDemoLaunchSchemes, stripDemoPushPlaceholders } from './runtime.js';
 import { integrateUtsModules } from './uts.js';
 import { SdkRegistry } from './sdk/registry.js';
 
@@ -61,19 +62,36 @@ export function assembleBusinessProject(options: { output: string; workspace: st
     writeFileSync(manifestPath, manifest.replace(marker, (_, prefix: string, suffix: string) => prefix + uts.appId + suffix));
     const identity = options.applicationId === undefined ? undefined : configureApplication(uts.project, uts.appId, options.applicationId);
     let permissions: string[] | undefined;
+    let runtimeConfiguration: { removedModules: string[]; retainedRegistrations: Record<string, string[]> } | undefined;
     if (identity) {
       const exported = readObject(join(apps, uts.appId, 'www/manifest.json'));
       const android = asObject(exported['app-android'] ?? {}, 'app-android');
       const distribute = asObject(android.distribute ?? {}, 'Android distribute');
       const result = applyBusinessPermissions(readFileSync(manifestPath, 'utf8'), distribute.permissions ?? []);
-      writeFileSync(manifestPath, result.xml);
+      const declared = asObject(distribute.modules ?? {}, 'Android modules');
+      const settingsPath = join(uts.project, 'settings.gradle');
+      const appGradlePath = join(uts.project, 'app/build.gradle');
+      const uniGradlePath = join(uts.project, 'uniappx/build.gradle');
+      const appManifestPath = join(uts.project, 'app/src/main/AndroidManifest.xml');
+      const pruned = pruneSampleModules(readFileSync(settingsPath, 'utf8'), readFileSync(appGradlePath, 'utf8'),
+        readFileSync(uniGradlePath, 'utf8'), uts.modules.map(module => module.id));
+      const registrations = filterRuntimeRegistrations(pruned.app, declared);
+      const appXml = stripDemoPushPlaceholders(readFileSync(appManifestPath, 'utf8'), declared);
+      const uniXml = stripDemoLaunchSchemes(result.xml);
+      writeFileSync(settingsPath, pruned.settings);
+      writeFileSync(appGradlePath, registrations.gradle);
+      writeFileSync(uniGradlePath, pruned.uni);
+      writeFileSync(appManifestPath, appXml);
+      writeFileSync(manifestPath, uniXml);
       permissions = result.permissions;
+      runtimeConfiguration = { removedModules: pruned.removedModules, retainedRegistrations: registrations.retained };
     }
     registry.verify('4.87');
     const report = {
       ...uts, buildReady: false, overlayApplied: true, ...(identity ?? {}), ...(permissions === undefined ? {} : { declaredPermissions: permissions }),
+      ...(runtimeConfiguration === undefined ? {} : { runtimeConfiguration }),
       kotlinCount: Object.keys(sourceHashes).length, resourceCount: Object.keys(resourceHashes).length,
-      pending: [...(identity ? [] : ['application launcher and identity']), 'remaining manifest and runtime configuration', 'offline Gradle build'],
+      pending: [...(identity ? [] : ['application launcher and identity']), 'application icon configuration', 'SDK library and Maven dependency selection', 'merged manifest and runtime verification', 'offline Gradle build'],
     };
     writeFileSync(reportPath, JSON.stringify(report, null, 2), { flag: 'wx' });
     return report;
