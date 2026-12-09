@@ -2,6 +2,8 @@ import { createHash } from 'node:crypto';
 import { cpSync, lstatSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { configureApplication } from './application.js';
+import { asObject, readObject } from './jsonc.js';
+import { applyBusinessPermissions } from './manifest.js';
 import { integrateUtsModules } from './uts.js';
 import { SdkRegistry } from './sdk/registry.js';
 
@@ -58,11 +60,20 @@ export function assembleBusinessProject(options: { output: string; workspace: st
         JSON.stringify(resourceHashes) !== JSON.stringify(hashes(apps))) throw new Error('Business overlay hash mismatch');
     writeFileSync(manifestPath, manifest.replace(marker, (_, prefix: string, suffix: string) => prefix + uts.appId + suffix));
     const identity = options.applicationId === undefined ? undefined : configureApplication(uts.project, uts.appId, options.applicationId);
+    let permissions: string[] | undefined;
+    if (identity) {
+      const exported = readObject(join(apps, uts.appId, 'www/manifest.json'));
+      const android = asObject(exported['app-android'] ?? {}, 'app-android');
+      const distribute = asObject(android.distribute ?? {}, 'Android distribute');
+      const result = applyBusinessPermissions(readFileSync(manifestPath, 'utf8'), distribute.permissions ?? []);
+      writeFileSync(manifestPath, result.xml);
+      permissions = result.permissions;
+    }
     registry.verify('4.87');
     const report = {
-      ...uts, buildReady: false, overlayApplied: true, ...(identity ?? {}),
+      ...uts, buildReady: false, overlayApplied: true, ...(identity ?? {}), ...(permissions === undefined ? {} : { declaredPermissions: permissions }),
       kotlinCount: Object.keys(sourceHashes).length, resourceCount: Object.keys(resourceHashes).length,
-      pending: [...(identity ? [] : ['application launcher and identity']), 'manifest and runtime configuration', 'offline Gradle build'],
+      pending: [...(identity ? [] : ['application launcher and identity']), 'remaining manifest and runtime configuration', 'offline Gradle build'],
     };
     writeFileSync(reportPath, JSON.stringify(report, null, 2), { flag: 'wx' });
     return report;

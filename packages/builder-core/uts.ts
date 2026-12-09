@@ -4,6 +4,7 @@ import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { assembleBusinessResources } from './assembly.js';
 import { inspectAndroidOutput } from './compiler.js';
 import { readObject } from './jsonc.js';
+import { scopeLibraryTheme } from './manifest.js';
 import { SdkRegistry } from './sdk/registry.js';
 
 type Registry = Pick<SdkRegistry, 'verify'>;
@@ -71,7 +72,7 @@ function normalizeManifest(text: string, fallback: string) {
   if (!namespacePattern.test(namespace)) throw new Error('Invalid UTS manifest namespace');
   // AGP 8 requires namespace in Gradle, not the source manifest package attribute.
   const header = attr ? start[0].replace(attr[0], '') : start[0];
-  return { namespace, xml: text.replace(start[0], header) };
+  return { namespace, xml: scopeLibraryTheme(text.replace(start[0], header)) };
 }
 
 function addDependency(text: string, expression: string): string {

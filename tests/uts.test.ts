@@ -25,7 +25,7 @@ function fixture() {
   plugin('demo-scanner', 'src/index.kt', 'package uts.sdk.modules.demoScanner\n');
   plugin('demo-scanner', 'config.json', JSON.stringify({ minSdkVersion: '21', dependencies: ['androidx.camera:camera-core:1.2.1'] }));
   plugin('demo-scanner', 'libs/scanner.aar', Buffer.from([1, 2, 3]));
-  plugin('demo-scanner', 'AndroidManifest.xml', '<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="example.scanner"><uses-permission android:name="android.permission.CAMERA"/></manifest>');
+  plugin('demo-scanner', 'AndroidManifest.xml', '<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="example.scanner"><uses-permission android:name="android.permission.CAMERA"/><application android:theme="@style/Scanner"><activity android:name="example.scanner.Scanner"/></application></manifest>');
   plugin('uts-openSchema', 'src/index.kt', 'package uts.sdk.modules.utsOpenSchema\n// business');
   plugin('uts-openSchema', 'config.json', '{"minSdkVersion":"21"}');
   put(project, 'settings.gradle', "include ':app'\ninclude ':uniappx'\ninclude ':uts-openSchema'\n");
@@ -66,6 +66,8 @@ describe('4.87 UTS module integration', () => {
     expect(module).toContain("implementation 'androidx.camera:camera-core:1.2.1'");
     expect(text('demo-scanner/src/main/AndroidManifest.xml')).not.toContain('package=');
     expect(text('demo-scanner/src/main/AndroidManifest.xml')).toContain('android.permission.CAMERA');
+    expect(text('demo-scanner/src/main/AndroidManifest.xml')).toContain('<activity android:theme="@style/Scanner"');
+    expect(text('demo-scanner/src/main/AndroidManifest.xml')).not.toMatch(/<application[^>]*android:theme/);
     expect(readFileSync(join(result.project, 'demo-scanner/libs/scanner.aar'))).toEqual(Buffer.from([1, 2, 3]));
     expect(JSON.parse(readFileSync(join(result.workspace, 'uts-report.json'), 'utf8'))).toEqual(result);
   });
