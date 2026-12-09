@@ -6,6 +6,7 @@ import { configureIcons } from './icons.js';
 import { asObject, readObject } from './jsonc.js';
 import { applyBusinessPermissions, inspectProviderAuthorities, resolveSdkProviderConflict } from './manifest.js';
 import { ZipArchive } from './sdk/zip.js';
+import { selectSdkLibraries } from './dependencies.js';
 import { filterRuntimeRegistrations, pruneSampleModules, stripDemoLaunchSchemes, stripDemoPushPlaceholders } from './runtime.js';
 import { integrateUtsModules } from './uts.js';
 import { SdkRegistry } from './sdk/registry.js';
@@ -64,7 +65,7 @@ export function assembleBusinessProject(options: { output: string; workspace: st
         JSON.stringify(resourceHashes) !== JSON.stringify(hashes(apps))) throw new Error('Business overlay hash mismatch');
     writeFileSync(manifestPath, manifest.replace(marker, (_, prefix: string, suffix: string) => prefix + uts.appId + suffix));
     const identity = options.applicationId === undefined ? undefined : configureApplication(uts.project, uts.appId, options.applicationId);
-    let dependencySelection: { retainedSdkLibraries: string[]; removedProviders: string[]; reason: string } | undefined;
+    let dependencySelection: Omit<ReturnType<typeof selectSdkLibraries>, 'appGradle'> & { removedProviders: string[]; reason: string } | undefined;
     let permissions: string[] | undefined;
     let icons: ReturnType<typeof configureIcons> | undefined;
     let runtimeConfiguration: { removedModules: string[]; retainedRegistrations: Record<string, string[]> } | undefined;
@@ -83,7 +84,14 @@ export function assembleBusinessProject(options: { output: string; workspace: st
       const registrations = filterRuntimeRegistrations(pruned.app, declared);
       let appXml = stripDemoPushPlaceholders(readFileSync(appManifestPath, 'utf8'), declared);
       const sdkLibs = join(uts.project, '..', 'SDK', 'libs');
-      const retainedSdkLibraries = readdirSync(sdkLibs).filter(name => /\.(aar|jar)$/i.test(name)).sort();
+      const sourceTexts = Object.keys(sourceHashes).filter(path => path.endsWith('.kt')).map(path => readFileSync(join(java, path), 'utf8'));
+      for (const module of uts.modules) {
+        for (const file of module.files.filter(file => file.target.endsWith('.kt'))) {
+          sourceTexts.push(readFileSync(join(uts.project, module.id, file.target), 'utf8'));
+        }
+      }
+      const { appGradle: selectedGradle, ...selection } = selectSdkLibraries(sdkLibs, Object.keys(declared), uts.modules, sourceTexts, registrations.gradle);
+      const retainedSdkLibraries = selection.retainedSdkLibraries;
       const providers = retainedSdkLibraries.filter(name => name.endsWith('.aar')).flatMap(name => {
         const archive = new ZipArchive(readFileSync(join(sdkLibs, name)));
         return inspectProviderAuthorities(archive.file('AndroidManifest.xml').toString('utf8'), identity.applicationId, name);
@@ -99,10 +107,10 @@ export function assembleBusinessProject(options: { output: string; workspace: st
       }
       const resolution = resolveSdkProviderConflict(appXml, { ...declared, ...Object.fromEntries(uts.modules.map(module => [module.id, true])) }, providers, identity.applicationId);
       appXml = resolution.xml;
-      dependencySelection = { retainedSdkLibraries, removedProviders: resolution.removedProviders, reason: 'Retained pending complete SDK and Maven transitive dependency review; only confirmed unused advertising provider suppressed' };
+      dependencySelection = { ...selection, removedProviders: resolution.removedProviders, reason: selection.retainedReason };
       const uniXml = stripDemoLaunchSchemes(result.xml);
       writeFileSync(settingsPath, pruned.settings);
-      writeFileSync(appGradlePath, registrations.gradle);
+      writeFileSync(appGradlePath, selectedGradle);
       writeFileSync(uniGradlePath, pruned.uni);
       writeFileSync(appManifestPath, appXml);
       writeFileSync(manifestPath, uniXml);
