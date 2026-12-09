@@ -10,7 +10,7 @@ export interface CliResult {
   stderr: string;
 }
 
-const HELP = 'Usage: uxbuilder [--help | --version | inspect --project <path> | doctor [--hbuilderx <path>] | sdk <import|list|inspect|verify> | compile --project <path> --hbuilderx <path> --workspace <path> | gradle build --sdk-version <version> --android-sdk <path> --java-home <path> --workspace <path>]\n\nOptions:\n  -h, --help      Show help\n  -v, --version   Show version\n';
+const HELP = 'Usage: uxbuilder [--help | --version | inspect --project <path> | doctor [--hbuilderx <path>] | sdk <import|list|inspect|verify> | compile --project <path> --hbuilderx <path> --workspace <path> | gradle build --sdk-version <version> --android-sdk <path> --java-home <path> --workspace <path> [--business-output <path> --application-id <id> --icon-root <path>]]\n\nOptions:\n  -h, --help      Show help\n  -v, --version   Show version\n';
 
 export function runCli(args: readonly string[], version: string): CliResult {
   if (args.length === 0 || (args.length === 1 && (args[0] === '--help' || args[0] === '-h'))) {
@@ -22,7 +22,7 @@ export function runCli(args: readonly string[], version: string): CliResult {
   try {
     if (args[0] === 'gradle' && args[1] === 'build') {
       const values = new Map<string, string>();
-      const allowed = new Set(['--sdk-version', '--android-sdk', '--java-home', '--workspace', '--gradle-user-home']);
+      const allowed = new Set(['--sdk-version', '--android-sdk', '--java-home', '--workspace', '--gradle-user-home', '--business-output', '--application-id', '--icon-root']);
       for (let index = 2; index < args.length; index += 2) {
         const key = args[index];
         const value = args[index + 1];
@@ -32,12 +32,16 @@ export function runCli(args: readonly string[], version: string): CliResult {
       for (const key of ['--sdk-version', '--android-sdk', '--java-home', '--workspace']) {
         if (!values.has(key)) throw new Error('Missing required Gradle build argument: ' + key);
       }
+      const businessKeys = ['--business-output', '--application-id', '--icon-root'];
+      const businessRequested = businessKeys.some(key => values.has(key));
+      if (businessRequested && !businessKeys.every(key => values.has(key))) throw new Error('Business build requires --business-output, --application-id and --icon-root together');
       const report = buildAndroidOffline({
         sdkVersion: values.get('--sdk-version')!,
         androidSdk: values.get('--android-sdk')!,
         javaHome: values.get('--java-home')!,
         workspace: values.get('--workspace')!,
         gradleUserHome: values.get('--gradle-user-home'),
+        ...(businessRequested ? { business: { output: values.get('--business-output')!, applicationId: values.get('--application-id')!, iconRoot: values.get('--icon-root')! } } : {}),
       });
       return { exitCode: 0, stdout: JSON.stringify(report, null, 2) + '\n', stderr: '' };
     }

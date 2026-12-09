@@ -89,3 +89,15 @@ node dist/cli/index.js gradle build --sdk-version 4.87 --android-sdk "C:\Android
 - 工作区和报告可能包含 SDK 文件及构建日志，需由当前用户独占管理，不得提交到仓库。SDK、JDK、Android SDK、Gradle 缓存和工作区必须分离。报告记录本地 SDK 注册归档 SHA256；注册校验只证明与本地登记清单一致，不证明官方来源或签名。Gradle 会执行 SDK 工程的构建脚本及本地插件代码，只构建可信来源的 SDK。
 - **P4 当前只构建 4.87 SDK 自带 native 示例工程，不会把 P3 AppResource 装配为业务 APK，也不集成业务 UTS 插件。** AppResource/UTS 插件到 Gradle 模块的映射属于后续 P5；Release 签名与 APK 深度校验属于后续阶段。
 - CI 使用合成目录与注入的进程执行器验证编排、缓存门禁、离线参数和 APK 报告，不下载/提交 SDK 二进制，也不声称 CI 已完成真实 Android 构建。Windows 实机 Gradle 离线构建仍需使用用户本地 SDK 与缓存验收。
+
+
+## P5 业务 APK 离线构建（实验性，待真实 Android 验收）
+
+```powershell
+node dist/cli/index.js gradle build --sdk-version 4.87 --android-sdk "C:\Android\Sdk" --java-home "C:\Java\jdk-17" --workspace "D:\Project\_uxbuilder-p5" --gradle-user-home "$env:USERPROFILE\.gradle" --business-output "D:\Project\compiled\app-android" --application-id "example.business" --icon-root "D:\Project\your-app"
+```
+
+- 三个业务参数必须同时提供：P3 导出的 app-android 目录、经过确认的 Android applicationId、导出 Manifest 图标相对路径所对应的原业务工程根目录。当前图标适配要求 hdpi、xhdpi、xxhdpi、xxxhdpi PNG；缺失则失败，不回退为示例图标。
+- 复用 P4 工具链、缓存、日志、离线参数和 debug APK 检查。在同一构建工作区完成 UTS 集成和业务装配后，仅构建该 SDK 副本。装配失败时不执行 Gradle，也不回退到示例工程；不提供业务参数时仍运行 P4 示例构建。
+- 业务装配报告保留插件依赖版本差异、注册信息及待验证事项。当前不裁剪 SDK AAR 或强制降级 Maven 依赖；实际依赖解析、Manifest 合并及业务运行时仍需验收。Gradle 成功不代表应用已完成实机验收；业务构建报告明确记录 buildKind=business、businessVerified=false。
+- 仅用于可信的本地业务产物和 SDK。不要提交私有源码、图标、日志、签名或 APK。

@@ -1,4 +1,5 @@
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { crc32, deflateSync } from 'node:zlib';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -149,5 +150,83 @@ describe('Android Gradle offline adapter', () => {
   it('rejects missing Gradle cache root and a wrong cached Gradle version', () => {
     const f = fixture();
     expect(() => buildAndroidOffline({ sdkVersion: '4.87', androidSdk: f.android, javaHome: f.java, workspace: f.workspace, gradleUserHome: f.gradleHome, platform: 'win32' }, f.registry, runner({ gradle: 'Gradle 8.13' }))).toThrow('version does not match');
+  });
+});
+
+function businessFixture() {
+  const f = fixture();
+  const project = join(f.sdk, 'uniappxnativepackage');
+  const output = join(f.root, 'app-android');
+  const iconRoot = join(f.root, 'business');
+  const appId = '__UNI__TEST123';
+  const icons: Record<string, string> = {};
+  for (const [density, size] of Object.entries({ hdpi: 72, xhdpi: 96, xxhdpi: 144, xxxhdpi: 192 })) {
+    const chunk = (type: string, data: Buffer) => {
+      const header = Buffer.alloc(8);
+      header.writeUInt32BE(data.length);
+      header.write(type, 4);
+      const crc = Buffer.alloc(4);
+      crc.writeUInt32BE(crc32(Buffer.concat([header.subarray(4), data])));
+      return Buffer.concat([header, data, crc]);
+    };
+    const ihdr = Buffer.alloc(13);
+    ihdr.writeUInt32BE(size);
+    ihdr.writeUInt32BE(size, 4);
+    ihdr[8] = 8;
+    ihdr[9] = 6;
+    const path = join(iconRoot, 'package', density + '.png');
+    mkdirSync(join(path, '..'), { recursive: true });
+    writeFileSync(path, Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]),
+      chunk('IHDR', ihdr), chunk('IDAT', deflateSync(Buffer.alloc(size * (1 + size * 4)))), chunk('IEND', Buffer.alloc(0))]));
+    icons[density] = 'package/' + density + '.png';
+  }
+  put(output, appId + '/www/manifest.json', JSON.stringify({ id: appId, name: 'Example App', version: { name: '1.2.3', code: 123 },
+    'uni-app-x': { compilerVersion: '4.87' }, 'app-android': { distribute: { modules: {}, icons } } }));
+  put(output, 'uniappx/app-android/src/index.kt', 'package uni.UNITEST123\n');
+  put(project, 'uniappx/src/main/java/index.kt', 'package uni.UNIHelloUniAppX\n');
+  put(project, 'uniappx/src/main/assets/apps/__UNI__HelloUniAppX/www/manifest.json', '{}');
+  put(project, 'uniappx/src/main/AndroidManifest.xml', '<manifest><application><meta-data android:name="DCLOUD_UNI_APPID" android:value="__UNI__HelloUniAppX"/></application></manifest>');
+  put(project, 'app/src/main/AndroidManifest.xml', '<manifest><application android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher_round" android:label="@string/app_name"><activity android:label="@string/app_name"/></application></manifest>');
+  put(project, 'app/src/main/java/com/example/uniappx_native_package/MainActivity.kt', 'package com.example.uniappx_native_package\n// R.layout.main_activity\n// UniAppXSDK.start(null, this@MainActivity)\n');
+  const field = (name: string, type = 'String') => "    buildConfigField '" + type + "', '" + name + "', '" + (type === 'String[]' ? '{}' : '"[]"') + "'\n";
+  put(project, 'app/build.gradle', 'android {\n    namespace "com.example.uniappx_native_package"\n    defaultConfig {\n        applicationId "com.example.uniappx_native_package"\n        versionCode 1\n        versionName "1.0"\n' +
+    field('UTSEasyCom') + field('UTSRegisterComponents') + field('UTSRegisterProviders') + field('UTSHooksClassArray', 'String[]') + field('UTSEasyCom') +
+    '    }\n}\ndependencies {\n    implementation project(":uniappx")\n}\n');
+  put(project, 'uniappx/build.gradle', 'dependencies {\n}\n');
+  put(project, 'settings.gradle', "include ':app'\ninclude ':uniappx'\n");
+  return { ...f, project, appId, business: { output, iconRoot, applicationId: 'example.business' } };
+}
+
+describe('P5 business offline build integration', () => {
+  it('runs the existing offline executor against the assembled SDK only', () => {
+    const f = businessFixture();
+    const seen: string[] = [];
+    const delegate = runner({}, seen);
+    const verifyRunner: GradleRunner = (executable, args, cwd, env, timeout, platform) => {
+      expect(readFileSync(join(cwd, 'app/build.gradle'), 'utf8')).toContain('applicationId "example.business"');
+      expect(readFileSync(join(cwd, 'uniappx/src/main/java/index.kt'), 'utf8')).toContain('uni.UNITEST123');
+      expect(existsSync(join(cwd, 'uniappx/src/main/assets/apps/__UNI__HelloUniAppX'))).toBe(false);
+      expect(existsSync(join(cwd, 'app/src/main/res/mipmap-hdpi/uxbuilder_launcher.png'))).toBe(true);
+      return delegate(executable, args, cwd, env, timeout, platform);
+    };
+    const result = buildAndroidOffline({ sdkVersion: '4.87', androidSdk: f.android, javaHome: f.java, workspace: f.workspace,
+      gradleUserHome: f.gradleHome, platform: 'win32', business: f.business }, f.registry, verifyRunner);
+    expect(result).toMatchObject({ passed: true, buildKind: 'business', appId: f.appId, applicationId: 'example.business', businessVerified: false });
+    expect(seen[2]).toContain('--offline');
+    expect(readFileSync(join(f.project, 'uniappx/src/main/java/index.kt'), 'utf8')).toContain('UNIHelloUniAppX');
+    expect(existsSync(join(result.workspace, 'sdk'))).toBe(false);
+  });
+  it('fails closed before invoking Gradle when business assembly fails', () => {
+    const f = businessFixture();
+    rmSync(join(f.business.iconRoot, 'package/hdpi.png'));
+    const seen: string[] = [];
+    expect(() => buildAndroidOffline({ sdkVersion: '4.87', androidSdk: f.android, javaHome: f.java, workspace: f.workspace,
+      gradleUserHome: f.gradleHome, platform: 'win32', business: f.business }, f.registry, runner({}, seen))).toThrow();
+    expect(seen).toHaveLength(0);
+  });
+  it('rejects incomplete business CLI flags instead of silently building the demo', () => {
+    const args = ['gradle', 'build', '--sdk-version', '4.87', '--android-sdk', '/android', '--java-home', '/jdk', '--workspace', '/work'];
+    expect(runCli([...args, '--business-output', '/output'], '0.1.0')).toMatchObject({ exitCode: 1, stderr: expect.stringContaining('Business build requires') });
+    expect(runCli([...args, '--application-id', 'example.app'], '0.1.0')).toMatchObject({ exitCode: 1, stderr: expect.stringContaining('Business build requires') });
   });
 });
