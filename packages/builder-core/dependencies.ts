@@ -5,10 +5,10 @@ import { join } from 'node:path';
 // Exact 4.87 build 14196 inventory reviewed for inter-library references.
 // Retain the entire inventory on any mismatch, including additional vendor binaries.
 const reviewedInventories = new Set([
+  // SHA256 of all 109 AAR + 1 JAR names and contents in the supplied 4.87 build 14196 SDK archive.
   '16798d4e74f92dbc4068f550632a0231b7becbf8a4c7d98863c6a93adeddd320',
-  '01cd6152fca62d921e5bc059c9c942d2f9ee2c21f4eca7cf715593cd2b94ef3e',
 ]);
-const ads = [
+export const ADVERTISING_AAR_GROUP = [
   'Baidu_MobAds_SDK.aar', 'Funlink_2.8.8_76006310_release.aar',
   'Funlink_adapter_uniad_2.8.4_74659082_release.aar', 'GDTSDK.unionNormal.aar',
   'YmDCloudymSdk20240617.aar', 'adalliance_adn_sdk.3.14.9.aar',
@@ -18,7 +18,7 @@ const ads = [
   'uniad-gromore-release.aar', 'uniad-hw-release.aar', 'uniad-ks-release.aar',
   'uniad-native-release.aar', 'uniad-sgm-release.aar', 'uniad-zy-release.aar',
   'uniad_bz_adapter_5.2.2.0.aar', 'wind-common.aar', 'windAd.aar',
-];
+] as const;
 const knownModules = new Set([
   'uni-getSystemInfo', 'uni-network', 'uni-getAppBaseInfo', 'uni-event', 'uni-exit',
   'uni-getDeviceInfo', 'uni-prompt', 'uni-storage', 'uni-dialogPage', 'uni-modal',
@@ -46,11 +46,15 @@ export function planSdkSelection(names: readonly string[], fingerprint: string, 
   }
   // Keep uni-cloud-client and uni-push together: cloud has a reflective dependency on push.
   // Keep shared Getui/verification libraries until their Maven closure is reviewed.
-  const excluded = blockers.length ? [] : ads.filter(name => names.includes(name));
+  const missingAdvertisingLibraries = ADVERTISING_AAR_GROUP.filter(name => !names.includes(name));
+  if (missingAdvertisingLibraries.length) blockers.push('Incomplete reviewed advertising dependency group');
+  const excluded = blockers.length ? [] : [...ADVERTISING_AAR_GROUP];
   const coordinate = 'com.huawei.hms:ads-lite:13.4.66.300';
-  const line = /^[ \t]*implementation "com\.huawei\.hms:ads-lite:13\.4\.66\.300"[ \t]*\r?\n/gm;
-  const removedMaven = excluded.length === ads.length && [...appGradle.matchAll(line)].length === 1 ? [coordinate] : [];
-  return { excluded, blockers, removedMaven, appGradle: removedMaven.length ? appGradle.replace(line, '') : appGradle };
+  const line = /^[ \\t]*implementation "com\\.huawei\\.hms:ads-lite:13\\.4\\.66\\.300"[ \\t]*\\r?\\n/gm;
+  const matches = [...appGradle.matchAll(line)].length;
+  const removedMaven = excluded.length === ADVERTISING_AAR_GROUP.length && matches === 1 ? [coordinate] : [];
+  const retainedMaven = excluded.length === ADVERTISING_AAR_GROUP.length && matches > 0 && matches !== 1 ? [coordinate] : [];
+  return { excluded, blockers, removedMaven, retainedMaven, appGradle: removedMaven.length ? appGradle.replace(line, '') : appGradle };
 }
 
 export function selectSdkLibraries(libRoot: string, modules: readonly string[],
