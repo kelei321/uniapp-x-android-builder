@@ -80,6 +80,18 @@ describe('bounded ZIP reader', () => {
     expect(a.file('中文/file').toString()).toBe('hello');
     expect(a.file('stored').toString()).toBe('world');
   });
+  it('ignores a single empty ZIP root directory marker', () => {
+    const archive = new ZipArchive(zip([
+      { name: '/' },
+      { name: 'AndroidManifest.xml', data: Buffer.from('<manifest/>') },
+    ]));
+    expect(archive.entries.map(entry => entry.name)).toEqual(['AndroidManifest.xml']);
+    expect(archive.file('AndroidManifest.xml').toString()).toBe('<manifest/>');
+  });
+  it('rejects duplicate or non-empty ZIP root directory markers', () => {
+    expect(() => new ZipArchive(zip([{ name: '/', data: Buffer.from('payload') }]))).toThrow('root directory payload');
+    expect(() => new ZipArchive(zip([{ name: '/' }, { name: '/' }]))).toThrow('duplicate root directory entry');
+  });
   it.each(['../outside', '/absolute', 'C:/drive', 'dir\\file', 'x/../../outside', 'a//b', 'con.txt', 'a/b.', 'a:stream', 'CONIN$', 'conout$.txt', 'CON .txt'])('rejects unsafe path %s', name => {
     expect(() => new ZipArchive(zip([{ name }]))).toThrow('unsafe path');
   });

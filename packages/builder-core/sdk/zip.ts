@@ -62,6 +62,7 @@ export class ZipArchive {
     const entries: ZipEntry[] = [];
     const names = new Map<string, { name: string; directory: boolean; explicit: boolean }>();
     const ranges: { start: number; end: number }[] = [];
+    let rootDirectorySeen = false;
     for (let i = 0; i < count; i++) {
       requireZip(cursor + 46 <= eocd && bytes.readUInt32LE(cursor) === 0x02014b50, 'central entry');
       const flags = bytes.readUInt16LE(cursor + 8);
@@ -82,20 +83,30 @@ export class ZipArchive {
       const raw = bytes.subarray(cursor + 46, cursor + 46 + nameLength);
       const decoded = decodeName(raw);
       const directory = decoded.endsWith('/');
-      const name = safeName(decoded);
+      // Some AARs contain a single, empty ZIP root-directory marker. It is metadata,
+      // not an extractable path; ignore only this exact entry while keeping all other
+      // absolute paths and traversal forms subject to the normal safety checks.
+      const rootDirectory = decoded === '/';
+      const name = rootDirectory ? '' : safeName(decoded);
       const mode = (bytes.readUInt32LE(cursor + 38) >>> 16) & 0xf000;
-      requireZip(mode === 0 || mode === (directory ? 0x4000 : 0x8000), 'symbolic link or special entry: ' + name);
-      requireZip(!directory || (size === 0 && crc === 0), 'directory payload');
-      const parts = name.split('/');
-      for (let j = 1; j <= parts.length; j++) {
-        const current = parts.slice(0, j).join('/');
-        const key = current.toLowerCase();
-        const final = j === parts.length;
-        const wantedDirectory = !final || directory;
-        const prior = names.get(key);
-        requireZip(!prior || (prior.name === current && prior.directory && wantedDirectory && !(final && prior.explicit)), 'duplicate or conflicting path: ' + current);
-        names.set(key, { name: current, directory: wantedDirectory, explicit: final || Boolean(prior?.explicit) });
-        requireZip(names.size <= ZIP_LIMITS.paths, 'expanded path count limit');
+      requireZip(mode === 0 || mode === (directory ? 0x4000 : 0x8000), 'symbolic link or special entry: ' + decoded);
+      requireZip(!directory || (size === 0 && crc === 0 && (!rootDirectory || compressedSize === 0)),
+        rootDirectory ? 'root directory payload' : 'directory payload');
+      if (rootDirectory) {
+        requireZip(!rootDirectorySeen, 'duplicate root directory entry');
+        rootDirectorySeen = true;
+      } else {
+        const parts = name.split('/');
+        for (let j = 1; j <= parts.length; j++) {
+          const current = parts.slice(0, j).join('/');
+          const key = current.toLowerCase();
+          const final = j === parts.length;
+          const wantedDirectory = !final || directory;
+          const prior = names.get(key);
+          requireZip(!prior || (prior.name === current && prior.directory && wantedDirectory && !(final && prior.explicit)), 'duplicate or conflicting path: ' + current);
+          names.set(key, { name: current, directory: wantedDirectory, explicit: final || Boolean(prior?.explicit) });
+          requireZip(names.size <= ZIP_LIMITS.paths, 'expanded path count limit');
+        }
       }
       requireZip(local + 30 <= centralOffset && bytes.readUInt32LE(local) === 0x04034b50 &&
         bytes.readUInt16LE(local + 6) === flags && bytes.readUInt16LE(local + 8) === method, 'local header');
@@ -115,7 +126,7 @@ export class ZipArchive {
           bytes.readUInt32LE(local + 22) === size, 'local sizes/CRC');
       }
       ranges.push({ start: local, end });
-      entries.push({ name, directory, size, compressedSize, method, crc, offset, end });
+      if (!rootDirectory) entries.push({ name, directory, size, compressedSize, method, crc, offset, end });
       cursor = next;
     }
     requireZip(cursor === eocd, 'central directory length');
