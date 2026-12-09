@@ -4,6 +4,7 @@ import { accessSync, constants, copyFileSync, existsSync, lstatSync, mkdirSync, 
 import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { SdkRegistry } from './sdk/registry.js';
+import { assembleBusinessProject } from './business.js';
 
 type SdkVerifier = Pick<SdkRegistry, 'verify'>;
 export type GradleProcessResult = { status: number | null; stdout: Buffer; stderr: Buffer; error?: Error };
@@ -16,6 +17,7 @@ type GradleOptions = {
   gradleUserHome?: string;
   platform?: NodeJS.Platform;
   timeoutMs?: number;
+  business?: { output: string; applicationId: string; iconRoot: string };
 };
 
 function within(parent: string, child: string): boolean {
@@ -148,6 +150,10 @@ const defaultRunner: GradleRunner = (executable, args, cwd, env, timeout, platfo
 };
 
 export function buildAndroidOffline(options: GradleOptions, registry: SdkVerifier = new SdkRegistry(), runner: GradleRunner = defaultRunner) {
+  const buildKind = options.business ? 'business' : 'sample';
+  if (options.business && (!isAbsolute(options.business.output) || !isAbsolute(options.business.iconRoot) || !options.business.applicationId.trim())) {
+    throw new Error('Business build requires absolute output and icon root paths and an applicationId');
+  }
   const platform = options.platform ?? process.platform;
   const windows = platform === 'win32';
   if (![options.androidSdk, options.javaHome, options.workspace, options.gradleUserHome ?? process.env.GRADLE_USER_HOME ?? join(homedir(), '.gradle')].every(isAbsolute)) {
@@ -181,12 +187,24 @@ export function buildAndroidOffline(options: GradleOptions, registry: SdkVerifie
   requireDirectory(dependencyCache, 'Gradle offline dependency cache');
   const gradle = findGradle(gradleUserHome, sdk.toolchain.gradle, platform);
   const forbidden = [sdkRoot, androidSdk, javaHome, gradleUserHome, gradle.home];
+  const businessInputs = options.business ? {
+    output: requireDirectory(options.business.output, 'business Android output'),
+    iconRoot: requireDirectory(options.business.iconRoot, 'business icon root'),
+    applicationId: options.business.applicationId,
+  } : undefined;
+  if (businessInputs) {
+    for (const input of [businessInputs.output, businessInputs.iconRoot]) {
+      if (forbidden.some(path => within(path, input) || within(input, path))) throw new Error('Business input must be separate from SDK and toolchain: ' + input);
+    }
+    forbidden.push(businessInputs.output, businessInputs.iconRoot);
+  }
   const root = workspaceRoot(options.workspace, forbidden);
-  const workspace = mkdtempSync(join(root, 'p4-'));
+  const workspace = mkdtempSync(join(root, businessInputs ? 'p5-' : 'p4-'));
   const copy = join(workspace, 'sdk');
   const reports = join(workspace, 'reports');
   mkdirSync(reports);
-  const project = join(copy, 'uniappxnativepackage');
+  let project = join(copy, 'uniappxnativepackage');
+  let assembly: ReturnType<typeof assembleBusinessProject> | undefined;
   const commands: { name: string; exitCode: number | null; durationMs: number }[] = [];
   const env: NodeJS.ProcessEnv = {
     ...process.env,
@@ -215,13 +233,24 @@ export function buildAndroidOffline(options: GradleOptions, registry: SdkVerifie
   function saveFailure(error: unknown): never {
     const failure = error instanceof Error ? error.message : String(error);
     writeFileSync(join(reports, 'gradle-build-report.json'), JSON.stringify({
-      passed: false, sdkVersion: options.sdkVersion, sdkArchiveSha256: sdk.archiveSha256, workspace, project, gradleVersion: sdk.toolchain.gradle,
+      passed: false, buildKind, ...(assembly ? { businessAssemblyReport: join(assembly.workspace, 'business-report.json') } : {}), sdkVersion: options.sdkVersion, sdkArchiveSha256: sdk.archiveSha256, workspace, project, gradleVersion: sdk.toolchain.gradle,
       androidSdk, javaHome, gradleUserHome, offline: true, task: ':app:assembleDebug', commands, failure,
     }, null, 2));
     throw new Error(failure + '; report: ' + join(reports, 'gradle-build-report.json'));
   }
   try {
-    copyTree(sdkRoot, copy);
+    if (businessInputs) {
+      // Assemble once, inside this build workspace. Do not copy the sample over the assembled SDK.
+      assembly = assembleBusinessProject({ ...businessInputs, workspace }, registry);
+      project = requireDirectory(assembly.project, 'assembled business project');
+      if (!within(workspace, project) || !assembly.passed || !assembly.overlayApplied ||
+          !assembly.launcherConfigured || assembly.applicationId !== businessInputs.applicationId ||
+          !assembly.runtimeConfiguration || !assembly.icons?.length || assembly.sdkArchiveSha256 !== sdk.archiveSha256) {
+        throw new Error('Business assembly is incomplete; refusing Gradle execution');
+      }
+    } else {
+      copyTree(sdkRoot, copy);
+    }
     const gradleProject = join(project, 'build.gradle');
     requireFile(gradleProject, 'SDK Gradle root build.gradle');
     requireFile(join(project, 'settings.gradle'), 'SDK Gradle settings.gradle');
@@ -247,7 +276,8 @@ export function buildAndroidOffline(options: GradleOptions, registry: SdkVerifie
     requireFile(apk, 'debug APK');
     const apkBytes = readFileSync(apk);
     const report = {
-      passed: true, sdkVersion: options.sdkVersion, sdkBuildCode: sdk.buildCode, sdkArchiveSha256: sdk.archiveSha256, workspace, project, apk,
+      passed: true, buildKind, ...(assembly ? { businessAssemblyReport: join(assembly.workspace, 'business-report.json'), appId: assembly.appId,
+        applicationId: assembly.applicationId, businessVerified: false, pendingBusinessValidation: assembly.pending.filter(item => item !== 'offline Gradle build') } : {}), sdkVersion: options.sdkVersion, sdkBuildCode: sdk.buildCode, sdkArchiveSha256: sdk.archiveSha256, workspace, project, apk,
       apkSize: apkBytes.length, apkSha256: createHash('sha256').update(apkBytes).digest('hex'),
       gradleVersion: sdk.toolchain.gradle, agpVersion: sdk.toolchain.agp, kotlinVersion: sdk.toolchain.kotlin,
       jdkVersion: jdk.version, androidCompileSdk: sdk.toolchain.appCompileSdk,

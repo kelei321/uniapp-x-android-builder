@@ -9,14 +9,14 @@ import { SdkRegistry } from '../packages/builder-core/sdk/registry.js';
 import { REQUIRED, RUNTIME } from '../packages/builder-core/sdk/adapter.js';
 import { runCli } from '../packages/cli/commands.js';
 
-type Item = { name: string; data?: Buffer; deflate?: boolean; descriptor?: boolean; mode?: number; flags?: number; declaredSize?: number; badCrc?: boolean };
+type Item = { name: string; data?: Buffer; deflate?: boolean; descriptor?: boolean; mode?: number; flags?: number; declaredSize?: number; badCrc?: boolean; compressedPayload?: Buffer };
 function zip(items: Item[]): Buffer {
   const locals: Buffer[] = [], central: Buffer[] = [];
   let offset = 0;
   for (const item of items) {
     const name = Buffer.from(item.name);
     const data = item.data ?? Buffer.alloc(0);
-    const payload = item.deflate ? deflateRawSync(data) : data;
+    const payload = item.compressedPayload ?? (item.deflate ? deflateRawSync(data) : data);
     const flags = (item.descriptor ? 8 : 0) | (item.flags ?? 0);
     const checksum = item.badCrc ? (crc32(data) ^ 1) >>> 0 : crc32(data);
     const size = item.declaredSize ?? data.length;
@@ -79,6 +79,44 @@ describe('bounded ZIP reader', () => {
     const a = new ZipArchive(zip([{ name: '中文/file', data: Buffer.from('hello'), deflate: true, descriptor: true }, { name: 'stored', data: Buffer.from('world') }]));
     expect(a.file('中文/file').toString()).toBe('hello');
     expect(a.file('stored').toString()).toBe('world');
+  });
+  it.each([
+    { deflate: false, descriptor: false },
+    { deflate: true, descriptor: false },
+    { deflate: true, descriptor: true },
+  ])('ignores a validated empty ZIP root directory marker ($deflate, $descriptor)', options => {
+    const archive = new ZipArchive(zip([
+      { name: '/', ...options },
+      { name: 'AndroidManifest.xml', data: Buffer.from('<manifest/>') },
+    ]));
+    expect(archive.entries.map(entry => entry.name)).toEqual(['AndroidManifest.xml']);
+    expect(archive.file('AndroidManifest.xml').toString()).toBe('<manifest/>');
+  });
+  it.each([
+    { deflate: false, descriptor: false },
+    { deflate: true, descriptor: false },
+    { deflate: true, descriptor: true },
+  ])('rejects a root directory with incorrect CRC ($deflate, $descriptor)', options => {
+    expect(() => new ZipArchive(zip([{ name: '/', ...options, badCrc: true }]))).toThrow('root directory payload');
+  });
+  it('rejects invalid compressed root directory data', () => {
+    expect(() => new ZipArchive(zip([{ name: '/', deflate: true, compressedPayload: Buffer.from([0xff, 0xff]) }]))).toThrow();
+  });
+  it.each([false, true])('rejects declared and concealed non-empty root payloads (deflate=%s)', deflate => {
+    const data = Buffer.from('x');
+    expect(() => new ZipArchive(zip([{ name: '/', deflate, data }]))).toThrow('root directory payload');
+    expect(() => new ZipArchive(zip([{
+      name: '/', deflate, compressedPayload: deflate ? deflateRawSync(data) : data,
+    }]))).toThrow('CRC or size mismatch');
+  });
+  it('rejects duplicate root markers even when one is deflated', () => {
+    expect(() => new ZipArchive(zip([{ name: '/' }, { name: '/', deflate: true }]))).toThrow('duplicate root directory entry');
+  });
+  it('rejects a symbolic link disguised as a root directory marker', () => {
+    expect(() => new ZipArchive(zip([{ name: '/', deflate: true, mode: 0xa1ff }]))).toThrow('special entry');
+  });
+  it.each(['/absolute', '/absolute/', '//', 'C:/drive', '../outside'])('rejects unsafe path %s even with a valid root marker', name => {
+    expect(() => new ZipArchive(zip([{ name: '/', deflate: true }, { name }]))).toThrow('unsafe path');
   });
   it.each(['../outside', '/absolute', 'C:/drive', 'dir\\file', 'x/../../outside', 'a//b', 'con.txt', 'a/b.', 'a:stream', 'CONIN$', 'conout$.txt', 'CON .txt'])('rejects unsafe path %s', name => {
     expect(() => new ZipArchive(zip([{ name }]))).toThrow('unsafe path');
