@@ -33,8 +33,30 @@ describe('4.87 application identity', () => {
     expect(f.read(gradlePath)).toContain('versionCode 123');
     expect(f.read(gradlePath)).toContain('versionName "1.2.3"');
     expect(f.read(xmlPath).match(/android:label="测试应用"/g)).toHaveLength(2);
+    expect(f.read(xmlPath)).toContain('xmlns:tools="http://schemas.android.com/tools"');
+    expect(f.read(xmlPath)).toContain('tools:replace="android:label"');
+    expect(f.read(xmlPath)).not.toContain('tools:node="replace"');
     expect(f.read(launcherPath)).toContain('UniAppXSDK.start(null, this)');
     expect(f.read(launcherPath)).not.toContain('R.layout.main_activity');
+  });
+  it('merges application label replacement with existing rules without changing other nodes', () => {
+    const f = fixture();
+    const other = '<meta-data android:name="example.meta" android:value="keep" tools:replace="android:value"/>';
+    f.put(xmlPath, '<manifest xmlns:tools="http://schemas.android.com/tools"><application android:label="@string/app_name" tools:replace="android:allowBackup, android:theme" tools:targetApi="31"><activity android:label="@string/app_name"/>' + other + '</application></manifest>');
+    configureApplication(f.project, id, 'example.business');
+    const xml = f.read(xmlPath);
+    expect(xml).toContain('tools:replace="android:allowBackup,android:theme,android:label"');
+    expect(xml.match(/xmlns:tools=/g)).toHaveLength(1);
+    expect(xml).toContain('tools:targetApi="31"');
+    expect(xml).toContain(other);
+    expect(xml).not.toContain('tools:node="replace"');
+  });
+  it('does not duplicate an existing label replacement', () => {
+    const f = fixture();
+    f.put(xmlPath, '<manifest xmlns:tools="http://schemas.android.com/tools"><application android:label="@string/app_name" tools:replace="android:allowBackup,android:label"><activity android:label="@string/app_name"/></application></manifest>');
+    configureApplication(f.project, id, 'example.business');
+    expect(f.read(xmlPath).match(/android:label(?=,|")/g)).toHaveLength(1);
+    expect(f.read(xmlPath)).toContain('tools:replace="android:allowBackup,android:label"');
   });
   it('rejects invalid package names and unknown templates before changing files', () => {
     const f = fixture();

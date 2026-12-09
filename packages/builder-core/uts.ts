@@ -6,6 +6,7 @@ import { inspectAndroidOutput } from './compiler.js';
 import { readObject } from './jsonc.js';
 import { scopeLibraryTheme } from './manifest.js';
 import { SdkRegistry } from './sdk/registry.js';
+import { ZipArchive } from './sdk/zip.js';
 
 type Registry = Pick<SdkRegistry, 'verify'>;
 type NativeFile = { path: string; size: number; sha256: string };
@@ -207,6 +208,26 @@ export function integrateUtsModules(options: { output: string; workspace: string
     });
     const sdkLibs = readdirSync(join(copy, 'SDK', 'libs')).map(name => name.toLowerCase());
     for (const name of localLibraries) if (sdkLibs.includes(name)) throw new Error('UTS library collides with SDK library: ' + name);
+    // The 4.87 SDK ships this plugin as an AAR as well as accepting its exported UTS module.
+    // Remove only the verified duplicate from the isolated copy, so all fileTree consumers agree.
+    const excludedSdkAars: { module: string; path: string; sha256: string }[] = [];
+    const installApk = plans.find(plan => plan.id === 'uni-installApk');
+    const duplicate = 'uni-installApk-release.aar';
+    if (installApk && sdkLibs.includes(duplicate.toLowerCase())) {
+      const path = join(copy, 'SDK', 'libs', duplicate);
+      if (installApk.kotlinPackage !== 'uts.sdk.modules.uniInstallApk' ||
+          installApk.manifest.namespace !== 'io.dcloud.uni.installApk' || !lstatSync(path).isFile()) {
+        throw new Error('Unexpected uni-installApk SDK AAR replacement identity');
+      }
+      const bytes = readFileSync(path);
+      const aar = new ZipArchive(bytes);
+      const xml = new TextDecoder('utf-8', { fatal: true }).decode(aar.file('AndroidManifest.xml'));
+      const header = /<manifest\b[^>]*>/.exec(xml)?.[0] ?? '';
+      const namespace = /\s+package\s*=\s*(["'])([^"']+)\1/.exec(header)?.[2];
+      if (namespace !== installApk.manifest.namespace) throw new Error('Unexpected uni-installApk SDK AAR namespace');
+      rmSync(path);
+      excludedSdkAars.push({ module: installApk.id, path: 'SDK/libs/' + duplicate, sha256: hash(bytes) });
+    }
     const modules = [];
     for (const plan of plans) {
       const folder = join(project, plan.id);
@@ -249,7 +270,7 @@ export function integrateUtsModules(options: { output: string; workspace: string
     if (JSON.stringify(artifacts.files) !== JSON.stringify(inspectAndroidOutput(output, business).files)) throw new Error('Original Android output changed during UTS integration');
     registry.verify('4.87');
     const report = { passed: true, buildReady: false, workspace: business.workspace, project, overlay: business.overlay,
-      sdkVersion: sdk.version, sdkArchiveSha256: sdk.archiveSha256, appId: business.appId, modules, dependencyDifferences,
+      sdkVersion: sdk.version, sdkArchiveSha256: sdk.archiveSha256, appId: business.appId, modules, dependencyDifferences, excludedSdkAars,
       pending: ['business overlay application', 'application bootstrap and manifest merge', 'offline Gradle build'] };
     writeFileSync(reportPath, JSON.stringify(report, null, 2), { flag: 'wx' });
     return report;

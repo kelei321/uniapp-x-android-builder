@@ -99,5 +99,5 @@ node dist/cli/index.js gradle build --sdk-version 4.87 --android-sdk "C:\Android
 
 - 三个业务参数必须同时提供：P3 导出的 app-android 目录、经过确认的 Android applicationId、导出 Manifest 图标相对路径所对应的原业务工程根目录。当前图标适配要求 hdpi、xhdpi、xxhdpi、xxxhdpi PNG；不强制 Android 推荐像素尺寸，接受 PNG 有效宽高（1 至 2147483647），保留 PNG 签名、数据块 CRC、单文件 8 MiB 上限及路径安全检查。按原始字节复制，不自动缩放或重新编码；缺失或校验失败则终止，不回退为示例图标。
 - 复用 P4 工具链、缓存、日志、离线参数和 debug APK 检查。在同一构建工作区完成 UTS 集成和业务装配后，仅构建该 SDK 副本。装配失败时不执行 Gradle，也不回退到示例工程；不提供业务参数时仍运行 P4 示例构建。
-- 业务装配报告保留插件依赖版本差异、注册信息及待验证事项。当前不裁剪 SDK AAR 或强制降级 Maven 依赖；实际依赖解析、Manifest 合并及业务运行时仍需验收。Gradle 成功不代表应用已完成实机验收；业务构建报告明确记录 buildKind=business、businessVerified=false。
+- 业务装配报告保留插件依赖版本差异、注册信息及待验证事项。仅在业务 UTS 模块与 SDK 内置 uni-installApk AAR 身份和 namespace 确认重复时，从隔离副本排除该 AAR，记录 SHA256；不裁剪其他 SDK AAR 或强制降级 Maven 依赖。应用名称通过 application 节点合并 tools:replace 属性规则；实际依赖解析、Manifest 合并及业务运行时仍需验收。Gradle 成功不代表应用已完成实机验收；业务构建报告明确记录 buildKind=business、businessVerified=false。
 - 仅用于可信的本地业务产物和 SDK。不要提交私有源码、图标、日志、签名或 APK。

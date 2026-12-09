@@ -12,6 +12,29 @@ function readText(path: string): string {
   return readFileSync(path, 'utf8');
 }
 
+/** Keep existing application-level replacement rules and declare the tools namespace if needed. */
+function mergeLabelReplacement(xml: string): string {
+  const toolsUri = 'http://schemas.android.com/tools';
+  const root = /<manifest\b[^>]*>/g;
+  const roots = [...xml.matchAll(root)];
+  if (roots.length !== 1) throw new Error('Unexpected SDK manifest root');
+  const header = roots[0]![0];
+  const namespace = /\s+xmlns:tools\s*=\s*(["'])([^"']+)\1/.exec(header);
+  if (namespace && namespace[2] !== toolsUri) throw new Error('Unexpected SDK tools namespace');
+  if (!namespace) xml = xml.replace(root, () => header.slice(0, -1) + ' xmlns:tools="' + toolsUri + '">');
+  const applications = /<application(?=\s|>)[^>]*>/g;
+  if ([...xml.matchAll(applications)].length !== 1) throw new Error('Unexpected SDK application node');
+  return xml.replace(applications, tag => {
+    const replace = /\s+tools:replace\s*=\s*(["'])([^"']*)\1/g;
+    const matches = [...tag.matchAll(replace)];
+    if (matches.length > 1) throw new Error('Duplicate SDK application tools:replace');
+    if (!matches.length) return tag.slice(0, -1) + ' tools:replace="android:label">';
+    const rules = matches[0]![2]!.split(',').map(rule => rule.trim()).filter(Boolean);
+    if (rules.includes('android:label')) return tag;
+    return tag.replace(replace, () => ' tools:replace="' + [...rules, 'android:label'].join(',') + '"');
+  });
+}
+
 /** Configure the known 4.87 launcher and application identity in the isolated project.
  * Does not infer applicationId or claim the final merged manifest has been verified.
  */
@@ -45,6 +68,7 @@ export function configureApplication(project: string, appId: string, application
   gradle = replaceOnce(gradle, /^[ \t]*versionName\s+"1\.0"[ \t]*$/gm, '        versionName "' + versionName + '"', 'versionName');
   if ([...xml.matchAll(/android:label="@string\/app_name"/g)].length !== 2) throw new Error('Unexpected SDK application labels');
   xml = xml.replace(/android:label="@string\/app_name"/g, () => 'android:label="' + name + '"');
+  xml = mergeLabelReplacement(xml);
   // Keep the SDK-supported start API, but remove the demo UI and return-to-demo behavior.
   const activity = [
     'package com.example.uniappx_native_package',

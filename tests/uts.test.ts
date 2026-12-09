@@ -1,5 +1,7 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
+import { crc32 } from 'node:zlib';
+import { createHash } from 'node:crypto';
 import { dirname, join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { assembleBusinessProject } from '../packages/builder-core/business.js';
@@ -11,6 +13,30 @@ function put(root: string, path: string, content: string | Buffer) {
   const file = join(root, path);
   mkdirSync(dirname(file), { recursive: true });
   writeFileSync(file, content);
+}
+// Minimal stored ZIP with a real manifest entry, using the same format as SDK AARs.
+function manifestAar(namespace: string): Buffer {
+  const name = Buffer.from('AndroidManifest.xml');
+  const data = Buffer.from('<manifest package="' + namespace + '"></manifest>');
+  const local = Buffer.alloc(30), entry = Buffer.alloc(46), end = Buffer.alloc(22);
+  local.writeUInt32LE(0x04034b50);
+  local.writeUInt16LE(20, 4);
+  local.writeUInt32LE(crc32(data), 14);
+  local.writeUInt32LE(data.length, 18);
+  local.writeUInt32LE(data.length, 22);
+  local.writeUInt16LE(name.length, 26);
+  entry.writeUInt32LE(0x02014b50);
+  entry.writeUInt16LE(20, 6);
+  entry.writeUInt32LE(crc32(data), 16);
+  entry.writeUInt32LE(data.length, 20);
+  entry.writeUInt32LE(data.length, 24);
+  entry.writeUInt16LE(name.length, 28);
+  end.writeUInt32LE(0x06054b50);
+  end.writeUInt16LE(1, 8);
+  end.writeUInt16LE(1, 10);
+  end.writeUInt32LE(entry.length + name.length, 12);
+  end.writeUInt32LE(local.length + name.length + data.length, 16);
+  return Buffer.concat([local, name, data, entry, name, end]);
 }
 function fixture() {
   const root = mkdtempSync(join(tmpdir(), 'uxuts-'));
@@ -70,6 +96,46 @@ describe('4.87 UTS module integration', () => {
     expect(text('demo-scanner/src/main/AndroidManifest.xml')).not.toMatch(/<application[^>]*android:theme/);
     expect(readFileSync(join(result.project, 'demo-scanner/libs/scanner.aar'))).toEqual(Buffer.from([1, 2, 3]));
     expect(JSON.parse(readFileSync(join(result.workspace, 'uts-report.json'), 'utf8'))).toEqual(result);
+  });
+  it('excludes only the confirmed duplicate installApk AAR from the isolated copy', () => {
+    const f = fixture();
+    const path = 'SDK/libs/uni-installApk-release.aar';
+    const bytes = manifestAar('io.dcloud.uni.installApk');
+    put(f.sdk, path, bytes);
+    put(f.sdk, 'SDK/libs/another-release.aar', 'unrelated');
+    f.plugin('uni-installApk', 'src/index.kt', 'package uts.sdk.modules.uniInstallApk\n');
+    f.plugin('uni-installApk', 'AndroidManifest.xml', '<manifest package="io.dcloud.uni.installApk"><uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES"/></manifest>');
+    const result = integrateUtsModules(f, f.registry);
+    const copy = join(result.project, '..');
+    expect(result.excludedSdkAars).toEqual([{ module: 'uni-installApk', path, sha256: createHash('sha256').update(bytes).digest('hex') }]);
+    expect(existsSync(join(copy, path))).toBe(false);
+    expect(readFileSync(join(f.sdk, path))).toEqual(bytes);
+    expect(readFileSync(join(copy, 'SDK/libs/another-release.aar'), 'utf8')).toBe('unrelated');
+    expect(readFileSync(join(copy, 'SDK/libs/runtime.aar'), 'utf8')).toBe('runtime fixture');
+    expect(readFileSync(join(result.project, 'uni-installApk/src/main/java/index.kt'), 'utf8')).toContain('uts.sdk.modules.uniInstallApk');
+    expect(readFileSync(join(result.project, 'uni-installApk/src/main/AndroidManifest.xml'), 'utf8')).toContain('android.permission.REQUEST_INSTALL_PACKAGES');
+    for (const path of ['app/build.gradle', 'uniappx/build.gradle']) {
+      expect(readFileSync(join(result.project, path), 'utf8')).toContain("implementation project(':uni-installApk')");
+    }
+  });
+  it('retains the SDK installApk AAR when no business module replaces it', () => {
+    const f = fixture();
+    const path = 'SDK/libs/uni-installApk-release.aar';
+    const bytes = manifestAar('io.dcloud.uni.installApk');
+    put(f.sdk, path, bytes);
+    const result = integrateUtsModules(f, f.registry);
+    expect(result.excludedSdkAars).toEqual([]);
+    expect(readFileSync(join(result.project, '..', path))).toEqual(bytes);
+  });
+  it('rejects a mismatched same-name SDK AAR namespace instead of removing it', () => {
+    const f = fixture();
+    const path = 'SDK/libs/uni-installApk-release.aar';
+    const bytes = manifestAar('example.unrelated');
+    put(f.sdk, path, bytes);
+    f.plugin('uni-installApk', 'src/index.kt', 'package uts.sdk.modules.uniInstallApk\n');
+    f.plugin('uni-installApk', 'AndroidManifest.xml', '<manifest package="io.dcloud.uni.installApk"></manifest>');
+    expect(() => integrateUtsModules(f, f.registry)).toThrow('Unexpected uni-installApk SDK AAR namespace');
+    expect(readFileSync(join(f.sdk, path))).toEqual(bytes);
   });
   it('rejects unsupported or conflicting Maven declarations and excessive minimum SDK', () => {
     const f = fixture();
