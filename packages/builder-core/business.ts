@@ -10,6 +10,8 @@ import { selectSdkLibraries } from './dependencies.js';
 import { filterRuntimeRegistrations, pruneSampleModules, stripDemoLaunchSchemes, stripDemoPushPlaceholders } from './runtime.js';
 import { integrateUtsModules } from './uts.js';
 import { SdkRegistry } from './sdk/registry.js';
+import { configureOptimization, convergeDependencies, requireRuntimeRegistrations } from './optimization.js';
+import type { OptimizationConfig } from './optimization.js';
 
 const sampleId = '__UNI__HelloUniAppX';
 const sampleSources = new Set(['index.kt', 'pages', 'components', 'uni_modules', 'uniCloud', 'node-modules']);
@@ -17,8 +19,9 @@ const sampleSources = new Set(['index.kt', 'pages', 'components', 'uni_modules',
 /** Apply the staged application to the same private SDK copy used for UTS modules.
  * The 4.87 sample source tree is entirely generated business code, not the SDK runtime.
  */
-export function assembleBusinessProject(options: { output: string; workspace: string; applicationId?: string; iconRoot?: string }, registry: Pick<SdkRegistry, 'verify'> = new SdkRegistry()) {
+export function assembleBusinessProject(options: { output: string; workspace: string; applicationId?: string; iconRoot?: string; optimization?: OptimizationConfig }, registry: Pick<SdkRegistry, 'verify'> = new SdkRegistry()) {
   if (options.iconRoot !== undefined && options.applicationId === undefined) throw new Error('Icon root requires applicationId');
+  if (options.optimization && (!options.applicationId || !options.iconRoot)) throw new Error('Optimization requires application identity and icons');
   const uts = integrateUtsModules(options, registry);
   const main = join(uts.project, 'uniappx', 'src', 'main');
   const staged = join(uts.overlay, 'uniappx', 'src', 'main');
@@ -65,9 +68,10 @@ export function assembleBusinessProject(options: { output: string; workspace: st
         JSON.stringify(resourceHashes) !== JSON.stringify(hashes(apps))) throw new Error('Business overlay hash mismatch');
     writeFileSync(manifestPath, manifest.replace(marker, (_, prefix: string, suffix: string) => prefix + uts.appId + suffix));
     const identity = options.applicationId === undefined ? undefined : configureApplication(uts.project, uts.appId, options.applicationId);
-    let dependencySelection: Omit<ReturnType<typeof selectSdkLibraries>, 'appGradle'> & { removedProviders: string[]; reason: string } | undefined;
+    let dependencySelection: Omit<ReturnType<typeof selectSdkLibraries>, 'appGradle'> & { removedProviders: string[]; reason: string; addedMaven?: string[] } | undefined;
     let permissions: string[] | undefined;
     let icons: ReturnType<typeof configureIcons> | undefined;
+    let optimization: ReturnType<typeof configureOptimization> | undefined;
     let runtimeConfiguration: { removedModules: string[]; retainedRegistrations: Record<string, string[]> } | undefined;
     if (identity) {
       const exported = readObject(join(apps, uts.appId, 'www/manifest.json'));
@@ -90,8 +94,11 @@ export function assembleBusinessProject(options: { output: string; workspace: st
           sourceTexts.push(readFileSync(join(uts.project, module.id, file.target), 'utf8'));
         }
       }
-      const { appGradle: selectedGradle, ...selection } = selectSdkLibraries(sdkLibs, Object.keys(declared), uts.modules, sourceTexts, registrations.gradle);
+      const { appGradle: selectedGradle, ...selection } = selectSdkLibraries(sdkLibs, Object.keys(declared), uts.modules, sourceTexts, registrations.gradle, options.optimization?.sdkLibraries);
+      const converged = options.optimization ? convergeDependencies(selectedGradle, pruned.uni,
+        readdirSync(sdkLibs).filter(name => /\.(aar|jar)$/i.test(name)), options.optimization) : undefined;
       const retainedSdkLibraries = selection.retainedSdkLibraries;
+      if (options.optimization?.sdkLibraries) requireRuntimeRegistrations(sdkLibs, retainedSdkLibraries, registrations.retained);
       const providers = retainedSdkLibraries.filter(name => name.endsWith('.aar')).flatMap(name => {
         const archive = new ZipArchive(readFileSync(join(sdkLibs, name)));
         return inspectProviderAuthorities(archive.file('AndroidManifest.xml').toString('utf8'), identity.applicationId, name);
@@ -107,20 +114,22 @@ export function assembleBusinessProject(options: { output: string; workspace: st
       }
       const resolution = resolveSdkProviderConflict(appXml, { ...declared, ...Object.fromEntries(uts.modules.map(module => [module.id, true])) }, providers, identity.applicationId);
       appXml = resolution.xml;
-      dependencySelection = { ...selection, removedProviders: resolution.removedProviders, reason: selection.retainedReason };
+      dependencySelection = { ...selection, ...(converged ? { removedMaven: converged.removedMaven,
+        addedMaven: converged.addedMaven, retainedMaven: selection.retainedMaven.filter(coordinate => !converged.removedMaven.includes(coordinate)) } : {}), removedProviders: resolution.removedProviders, reason: selection.retainedReason };
       const uniXml = stripDemoLaunchSchemes(result.xml);
       writeFileSync(settingsPath, pruned.settings);
-      writeFileSync(appGradlePath, selectedGradle);
-      writeFileSync(uniGradlePath, pruned.uni);
+      writeFileSync(appGradlePath, converged?.app ?? selectedGradle);
+      writeFileSync(uniGradlePath, converged?.uni ?? pruned.uni);
       writeFileSync(appManifestPath, appXml);
       writeFileSync(manifestPath, uniXml);
       if (options.iconRoot !== undefined) icons = configureIcons(uts.project, options.iconRoot, asObject(distribute.icons, 'Android icons'));
+      if (options.optimization) optimization = configureOptimization(uts.project, options.optimization, distribute);
       permissions = result.permissions;
       runtimeConfiguration = { removedModules: pruned.removedModules, retainedRegistrations: registrations.retained };
     }
     registry.verify('4.87');
     const report = {
-      ...uts, ...(dependencySelection ? { dependencySelection } : {}), buildReady: false, overlayApplied: true, ...(identity ?? {}), ...(permissions === undefined ? {} : { declaredPermissions: permissions }),
+      ...uts, ...(dependencySelection ? { dependencySelection } : {}), ...(optimization ? { optimization } : {}), buildReady: false, overlayApplied: true, ...(identity ?? {}), ...(permissions === undefined ? {} : { declaredPermissions: permissions }),
       ...(runtimeConfiguration === undefined ? {} : { runtimeConfiguration }), ...(icons === undefined ? {} : { icons }),
       kotlinCount: Object.keys(sourceHashes).length, resourceCount: Object.keys(resourceHashes).length,
       pending: [...(identity ? [] : ['application launcher and identity']), ...(icons ? [] : ['application icon configuration']), 'SDK library and Maven dependency selection', 'merged manifest and runtime verification', 'offline Gradle build'],

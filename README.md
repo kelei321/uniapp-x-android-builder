@@ -105,3 +105,31 @@ node dist/cli/index.js gradle build --sdk-version 4.87 --android-sdk "C:\Android
 - P5 当前保留广告 AAR 及对应 Maven 声明，不主动裁剪。SDK 清单匹配、插件同名和源码关键词检查不足以证明不存在原生或反射依赖；报告记录保留项、清单指纹及裁剪暂缓原因。恢复裁剪前，需要验证实际业务和插件输入的依赖闭包，并完成裁剪后的真实构建与运行验收。uni-cloud-client、uni-push 和个验共享库继续保留。
 - 本轮已完成 Windows 真实 4.87 业务离线构建，Logo 弹窗、登录和扫码已通过真机复验。应用内更新安装按用户要求暂缓，仍未验证；报告保留 businessVerified=false。
 - 仅用于可信的本地业务产物和 SDK。不要提交私有源码、图标、日志、签名或 APK。
+
+## P6 体积优化与依赖收敛（实验性）
+
+在 P5 业务构建命令末尾添加 `--optimization-config "D:\Project\optimization.json"`，对隔离副本启用优化。原有构建命令继续保留全部 SDK 依赖和原打包方式。
+
+先只收敛 CPU 架构、压缩原生库，可使用：
+
+```json
+{
+  "abiFilters": ["arm64-v8a"],
+  "minify": false
+}
+```
+
+- `abiFilters` 优先使用优化配置，其次读取导出 Manifest 的 `app-android.distribute.abiFilters`，均未配置时使用 arm64-v8a。选择的 ABI 必须受到业务插件及其原生库支持。
+- 默认压缩 `.so`；导出 Manifest 中 `disableLegacyPackaging=true` 时保留未压缩原生库。该字段与 Gradle `jniLibs.useLegacyPackaging` 含义相反。[DCloud 配置说明](https://doc.dcloud.net.cn/uni-app-x/collocation/manifest-android.html#应用支持cpu类型-abifilters)
+- `minify` 默认 true：启用 R8 代码缩减和资源缩减。当前仍构建 debug 签名验证包，AGP 不对 debuggable 构建执行代码优化和混淆；正式 Release 与签名属于 P7。
+
+需要继续裁剪依赖时，针对实际业务和插件审核完整配置：
+
+- `sdkLibraries`：SDK/libs 中参与运行时打包的完整 AAR/JAR 文件名白名单。不配置则全部保留；空列表、缺失文件及遗漏保留的运行时注册类会拒绝装配。仅改变运行时 classpath，不删除 SDK 副本中的 compileOnly 输入。
+- `excludeMaven`：从 SDK 的 app/uniappx Gradle 中移除的精确 Maven 坐标。插件自身声明、项目依赖、本地插件库和其他版本保持原样；不强制版本降级。支持模板单行声明及单行 group exclusion，遇到其他形式拒绝变更。
+- `keepClasses`：额外反射/JNI/JSON 模型类名或包通配符，例如 `cn.example.scanner.**`。内置保留应用 BuildConfig、DCloud、UTS 和业务生成类，插件自带 consumer rules 继续参与 R8。
+- SDK GIF 1.2.29 的平铺 AAR 缺少 POM，优化模式补充其上游运行依赖 `com.getkeepsafe.relinker:relinker:1.4.5`。Fastjson 1.2.83 的可选 AWT、Guava、Joda、Moneta、JAX-RS、Springfox 适配器按引用方设置精确告警规则，不全局忽略缺类。[GIF 上游依赖](https://github.com/koral--/android-gif-drawable/blob/v1.2.29/build.gradle)、[Fastjson 可选适配器](https://github.com/alibaba/fastjson/blob/1.2.83/src/main/java/com/alibaba/fastjson/serializer/SerializeConfig.java)
+
+依赖选择必须同时启用 R8。白名单是配置作者对依赖范围的声明，R8 静态检查不能证明动态反射、JNI 或服务端下发路径完整，也不能替代安装后的登录、Logo 弹窗、扫码等业务复验。不要仅凭插件 ID 或源码关键词自动裁剪。
+
+业务装配报告记录运行时保留/排除的 SDK 库及排除项 SHA256、移除的模板 Maven 声明和补充坐标；Gradle 报告记录 ABI、压缩方式、缩减开关、APK 字节数及日志。依赖未缓存仍离线失败，不自动联网。优化配置可能暴露私有插件信息，保留在本地，勿提交业务产物、SDK 或 APK。
