@@ -200,6 +200,23 @@ function businessFixture() {
 }
 
 describe('P5 business offline build integration', () => {
+  it('applies P6 only when an explicit optimization config is supplied', () => {
+    const f = businessFixture();
+    const config = join(f.root, 'optimization.json');
+    writeFileSync(config, JSON.stringify({ abiFilters: ['arm64-v8a'], minify: false }));
+    const result = buildAndroidOffline({ sdkVersion: '4.87', androidSdk: f.android, javaHome: f.java, workspace: f.workspace,
+      gradleUserHome: f.gradleHome, platform: 'win32', business: f.business, optimizationConfig: config }, f.registry, runner());
+    expect(result.optimization).toMatchObject({ abiFilters: ['arm64-v8a'], compressedNativeLibraries: true, minify: false, signing: 'debug' });
+    expect(readFileSync(join(result.project, 'app/build.gradle'), 'utf8')).toContain("ndk { abiFilters 'arm64-v8a' }");
+    expect(readFileSync(join(f.project, 'app/build.gradle'), 'utf8')).not.toContain('ndk { abiFilters');
+  });
+  it('rejects optimization on the sample build rather than changing the P4 contract', () => {
+    const f = fixture();
+    expect(() => buildAndroidOffline({ sdkVersion: '4.87', androidSdk: f.android, javaHome: f.java, workspace: f.workspace,
+      optimizationConfig: join(f.root, 'config.json') }, f.registry, runner())).toThrow('requires a business build');
+    expect(runCli(['gradle', 'build', '--sdk-version', '4.87', '--android-sdk', '/android', '--java-home', '/jdk', '--workspace', '/work',
+      '--optimization-config', '/config.json'], '0.1.0')).toMatchObject({ exitCode: 1, stderr: expect.stringContaining('requires a business build') });
+  });
   it('runs the existing offline executor against the assembled SDK only', () => {
     const f = businessFixture();
     const seen: string[] = [];

@@ -5,6 +5,7 @@ import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { SdkRegistry } from './sdk/registry.js';
 import { assembleBusinessProject } from './business.js';
+import { readOptimizationConfig } from './optimization.js';
 
 type SdkVerifier = Pick<SdkRegistry, 'verify'>;
 export type GradleProcessResult = { status: number | null; stdout: Buffer; stderr: Buffer; error?: Error };
@@ -18,6 +19,7 @@ type GradleOptions = {
   platform?: NodeJS.Platform;
   timeoutMs?: number;
   business?: { output: string; applicationId: string; iconRoot: string };
+  optimizationConfig?: string;
 };
 
 function within(parent: string, child: string): boolean {
@@ -151,6 +153,8 @@ const defaultRunner: GradleRunner = (executable, args, cwd, env, timeout, platfo
 
 export function buildAndroidOffline(options: GradleOptions, registry: SdkVerifier = new SdkRegistry(), runner: GradleRunner = defaultRunner) {
   const buildKind = options.business ? 'business' : 'sample';
+  if (options.optimizationConfig && !options.business) throw new Error('Optimization config requires a business build');
+  const optimization = options.optimizationConfig ? readOptimizationConfig(options.optimizationConfig) : undefined;
   if (options.business && (!isAbsolute(options.business.output) || !isAbsolute(options.business.iconRoot) || !options.business.applicationId.trim())) {
     throw new Error('Business build requires absolute output and icon root paths and an applicationId');
   }
@@ -241,7 +245,7 @@ export function buildAndroidOffline(options: GradleOptions, registry: SdkVerifie
   try {
     if (businessInputs) {
       // Assemble once, inside this build workspace. Do not copy the sample over the assembled SDK.
-      assembly = assembleBusinessProject({ ...businessInputs, workspace }, registry);
+      assembly = assembleBusinessProject({ ...businessInputs, workspace, optimization }, registry);
       project = requireDirectory(assembly.project, 'assembled business project');
       if (!within(workspace, project) || !assembly.passed || !assembly.overlayApplied ||
           !assembly.launcherConfigured || assembly.applicationId !== businessInputs.applicationId ||
@@ -276,7 +280,7 @@ export function buildAndroidOffline(options: GradleOptions, registry: SdkVerifie
     requireFile(apk, 'debug APK');
     const apkBytes = readFileSync(apk);
     const report = {
-      passed: true, buildKind, ...(assembly ? { businessAssemblyReport: join(assembly.workspace, 'business-report.json'), appId: assembly.appId,
+      passed: true, buildKind, ...(assembly?.optimization ? { optimization: assembly.optimization } : {}), ...(assembly ? { businessAssemblyReport: join(assembly.workspace, 'business-report.json'), appId: assembly.appId,
         applicationId: assembly.applicationId, businessVerified: false, pendingBusinessValidation: assembly.pending.filter(item => item !== 'offline Gradle build') } : {}), sdkVersion: options.sdkVersion, sdkBuildCode: sdk.buildCode, sdkArchiveSha256: sdk.archiveSha256, workspace, project, apk,
       apkSize: apkBytes.length, apkSha256: createHash('sha256').update(apkBytes).digest('hex'),
       gradleVersion: sdk.toolchain.gradle, agpVersion: sdk.toolchain.agp, kotlinVersion: sdk.toolchain.kotlin,

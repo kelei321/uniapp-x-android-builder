@@ -68,4 +68,18 @@ describe('SDK dependency retention', () => {
       rmSync(root, { recursive: true });
     }
   });
+  it('records an explicit P6 runtime selection while retaining compileOnly files', () => {
+    const root = mkdtempSync(join(tmpdir(), 'uxdeps-'));
+    try {
+      for (const name of names) writeFileSync(join(root, name), 'fixture: ' + name);
+      const result = selectSdkLibraries(root, [], [], [], '', ['app-runtime-release.aar']);
+      expect(result.retainedSdkLibraries).toEqual(['app-runtime-release.aar']);
+      expect(result.excluded.map(item => item.path).sort()).toEqual(names.filter(name => name !== 'app-runtime-release.aar').sort());
+      expect(result.excluded.every(item => /^[a-f0-9]{64}$/.test(item.sha256))).toBe(true);
+      expect(readdirSync(root).sort()).toEqual([...names].sort());
+      expect(result.blockers).toEqual([expect.stringContaining('runtime acceptance')]);
+    } finally {
+      rmSync(root, { recursive: true });
+    }
+  });
 });

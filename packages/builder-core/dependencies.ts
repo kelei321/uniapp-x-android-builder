@@ -61,12 +61,21 @@ export function planSdkSelection(names: readonly string[], fingerprint: string, 
 }
 
 export function selectSdkLibraries(libRoot: string, modules: readonly string[],
-  plugins: Parameters<typeof planSdkSelection>[3], sourceTexts: readonly string[], appGradle: string) {
+  plugins: Parameters<typeof planSdkSelection>[3], sourceTexts: readonly string[], appGradle: string, explicitLibraries?: readonly string[]) {
   const names = readdirSync(libRoot).filter(name => /\.(aar|jar)$/i.test(name)).sort();
   const hashes = new Map(names.map(name => [name, createHash('sha256').update(readFileSync(join(libRoot, name))).digest('hex')]));
   const fingerprint = createHash('sha256').update(names.map(name => name + '\0' + hashes.get(name) + '\n').join('')).digest('hex');
   const plan = planSdkSelection(names, fingerprint, modules, plugins, sourceTexts, appGradle);
+  for (const name of explicitLibraries ?? []) {
+    if (!names.includes(name)) throw new Error('Optimization SDK library not found: ' + name);
+  }
   const excluded: { path: string; sha256: string; reason: string }[] = [];
-  return { ...plan, excluded, fingerprint, retainedSdkLibraries: names,
-    retainedReason: 'All remaining SDK libraries and Maven declarations retained; advertising dependency pruning deferred pending validated dependency closure and real build/runtime acceptance' };
+  if (explicitLibraries) {
+    for (const name of names.filter(name => !explicitLibraries.includes(name))) {
+      excluded.push({ path: name, sha256: hashes.get(name)!, reason: 'Excluded from runtime classpath by explicit optimization configuration; file retained for compileOnly inputs' });
+    }
+  }
+  return { ...plan, ...(explicitLibraries ? { blockers: ['Explicit SDK selection requires runtime acceptance; R8 does not validate dynamic loading'] } : {}), excluded, fingerprint, retainedSdkLibraries: explicitLibraries ? [...explicitLibraries].sort() : names,
+    retainedReason: explicitLibraries ? 'Explicit runtime SDK library selection; R8 missing-class validation and runtime acceptance required' :
+      'All remaining SDK libraries and Maven declarations retained; advertising dependency pruning deferred pending validated dependency closure and real build/runtime acceptance' };
 }
