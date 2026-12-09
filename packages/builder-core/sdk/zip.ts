@@ -90,7 +90,7 @@ export class ZipArchive {
       const name = rootDirectory ? '' : safeName(decoded);
       const mode = (bytes.readUInt32LE(cursor + 38) >>> 16) & 0xf000;
       requireZip(mode === 0 || mode === (directory ? 0x4000 : 0x8000), 'symbolic link or special entry: ' + decoded);
-      requireZip(!directory || (size === 0 && crc === 0 && (!rootDirectory || compressedSize === 0)),
+      requireZip(!directory || (size === 0 && crc === 0),
         rootDirectory ? 'root directory payload' : 'directory payload');
       if (rootDirectory) {
         requireZip(!rootDirectorySeen, 'duplicate root directory entry');
@@ -126,7 +126,9 @@ export class ZipArchive {
           bytes.readUInt32LE(local + 22) === size, 'local sizes/CRC');
       }
       ranges.push({ start: local, end });
-      if (!rootDirectory) entries.push({ name, directory, size, compressedSize, method, crc, offset, end });
+      const entry = { name, directory, size, compressedSize, method, crc, offset, end };
+      if (rootDirectory) this.read(entry);
+      else entries.push(entry);
       cursor = next;
     }
     requireZip(cursor === eocd, 'central directory length');
