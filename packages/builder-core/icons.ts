@@ -3,10 +3,10 @@ import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, writeFile
 import { isAbsolute, join, relative, sep } from 'node:path';
 import { crc32 } from 'node:zlib';
 
-const sizes = { hdpi: 72, xhdpi: 96, xxhdpi: 144, xxxhdpi: 192 } as const;
+const densities = ['hdpi', 'xhdpi', 'xxhdpi', 'xxxhdpi'] as const;
 const signature = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
 
-function validatePng(bytes: Buffer, size: number): void {
+function validatePng(bytes: Buffer): void {
   if (bytes.length < 45 || !bytes.subarray(0, 8).equals(signature)) throw new Error('Invalid PNG icon');
   let offset = 8;
   let data = false;
@@ -15,7 +15,13 @@ function validatePng(bytes: Buffer, size: number): void {
     const end = offset + 12 + length;
     if (end > bytes.length || crc32(bytes.subarray(offset + 4, end - 4)) !== bytes.readUInt32BE(end - 4)) throw new Error('Invalid PNG chunk');
     const type = bytes.toString('ascii', offset + 4, offset + 8);
-    if (offset === 8 && (type !== 'IHDR' || length !== 13 || bytes.readUInt32BE(offset + 8) !== size || bytes.readUInt32BE(offset + 12) !== size)) throw new Error('Invalid PNG icon dimensions');
+    if (offset === 8) {
+      if (type !== 'IHDR' || length !== 13) throw new Error('Invalid PNG icon dimensions');
+      const width = bytes.readUInt32BE(offset + 8);
+      const height = bytes.readUInt32BE(offset + 12);
+      // PNG dimensions are positive 31-bit integers; density does not prescribe pixel size.
+      if (width === 0 || height === 0 || width > 0x7fffffff || height > 0x7fffffff) throw new Error('Invalid PNG icon dimensions');
+    }
     if (type === 'IDAT' && length > 0) data = true;
     if (type === 'IEND' && length === 0 && data && end === bytes.length) return;
     offset = end;
@@ -29,13 +35,13 @@ export function configureIcons(project: string, iconRoot: string, declarations: 
   const root = realpathSync(iconRoot);
   const rel = relative(realpathSync(project), root);
   if (rel === '' || (!isAbsolute(rel) && rel !== '..' && !rel.startsWith('..' + sep))) throw new Error('Icon root must be outside the isolated project');
-  if (Object.keys(declarations).some(key => !Object.hasOwn(sizes, key))) throw new Error('Unsupported icon density');
+  if (Object.keys(declarations).some(key => !densities.some(density => density === key))) throw new Error('Unsupported icon density');
   const manifestPath = join(project, 'app/src/main/AndroidManifest.xml');
   const xml = readFileSync(manifestPath, 'utf8');
   const icon = /android:icon="@mipmap\/ic_launcher"/g;
   const round = /android:roundIcon="@mipmap\/ic_launcher_round"/g;
   if ([...xml.matchAll(icon)].length !== 1 || [...xml.matchAll(round)].length !== 1) throw new Error('Unexpected SDK icon references');
-  const planned = Object.entries(sizes).map(([density, size]) => {
+  const planned = densities.map(density => {
     const declared = declarations[density];
     if (typeof declared !== 'string' || !/^(?:[A-Za-z0-9_-]+\/)*[A-Za-z0-9_.-]+\.png$/i.test(declared)) throw new Error('Invalid or missing icon path: ' + density);
     let source = root;
@@ -46,7 +52,7 @@ export function configureIcons(project: string, iconRoot: string, declarations: 
       if (index === parts.length - 1 ? !stat.isFile() || stat.size > 8 * 1024 * 1024 : !stat.isDirectory()) throw new Error('Unsafe icon path: ' + declared);
     }
     const bytes = readFileSync(source);
-    validatePng(bytes, size);
+    validatePng(bytes);
     const target = 'app/src/main/res/mipmap-' + density + '/uxbuilder_launcher.png';
     if (existsSync(join(project, target))) throw new Error('Business icon target already exists');
     return { density, target, bytes, sha256: createHash('sha256').update(bytes).digest('hex') };
