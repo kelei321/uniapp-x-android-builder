@@ -1,9 +1,9 @@
 import { createHash } from 'node:crypto';
-import { readFileSync, readdirSync, rmSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 
-// Exact 4.87 build 14196 inventory reviewed for inter-library references.
-// Retain the entire inventory on any mismatch, including additional vendor binaries.
+// Previously reviewed 4.87 build 14196 inventory, retained for diagnostics.
+// Matching binary names and hashes does not prove the business dependency closure.
 const reviewedInventories = new Set([
   // SHA256 of all 109 AAR + 1 JAR names and contents in the supplied 4.87 build 14196 SDK archive.
   '16798d4e74f92dbc4068f550632a0231b7becbf8a4c7d98863c6a93adeddd320',
@@ -48,13 +48,16 @@ export function planSdkSelection(names: readonly string[], fingerprint: string, 
   // Keep shared Getui/verification libraries until their Maven closure is reviewed.
   const missingAdvertisingLibraries = ADVERTISING_AAR_GROUP.filter(name => !names.includes(name));
   if (missingAdvertisingLibraries.length) blockers.push('Incomplete reviewed advertising dependency group');
-  const excluded = blockers.length ? [] : [...ADVERTISING_AAR_GROUP];
+  // Plugin IDs and source keyword checks cannot prove that native or reflective
+  // references are absent. Keep the full group until pruning is validated.
+  blockers.push('Advertising dependency pruning deferred pending validated dependency closure and real build/runtime acceptance');
+  const excluded: string[] = [];
   const coordinate = 'com.huawei.hms:ads-lite:13.4.66.300';
   const line = /^[ \t]*implementation "com\.huawei\.hms:ads-lite:13\.4\.66\.300"[ \t]*\r?\n/gm;
   const matches = [...appGradle.matchAll(line)].length;
-  const removedMaven = excluded.length === ADVERTISING_AAR_GROUP.length && matches === 1 ? [coordinate] : [];
-  const retainedMaven = matches > 0 && removedMaven.length === 0 ? [coordinate] : [];
-  return { excluded, blockers, removedMaven, retainedMaven, appGradle: removedMaven.length ? appGradle.replace(line, '') : appGradle };
+  const removedMaven: string[] = [];
+  const retainedMaven = matches > 0 ? [coordinate] : [];
+  return { excluded, blockers, removedMaven, retainedMaven, appGradle };
 }
 
 export function selectSdkLibraries(libRoot: string, modules: readonly string[],
@@ -63,9 +66,7 @@ export function selectSdkLibraries(libRoot: string, modules: readonly string[],
   const hashes = new Map(names.map(name => [name, createHash('sha256').update(readFileSync(join(libRoot, name))).digest('hex')]));
   const fingerprint = createHash('sha256').update(names.map(name => name + '\0' + hashes.get(name) + '\n').join('')).digest('hex');
   const plan = planSdkSelection(names, fingerprint, modules, plugins, sourceTexts, appGradle);
-  const excluded = plan.excluded.map(name => ({ path: 'SDK/libs/' + name, sha256: hashes.get(name)!, reason: 'Exact reviewed SDK inventory; business has no declared or source-level ad feature; app-runtime AOLFeature reflection is guarded by Exception handling' }));
-  const excludedNames = new Set<string>(plan.excluded);
-  for (const name of plan.excluded) rmSync(join(libRoot, name));
-  return { ...plan, excluded, fingerprint, retainedSdkLibraries: names.filter(name => !excludedNames.has(name)),
-    retainedReason: 'Core, business and unreviewed dependencies retained; cloud/push and shared Getui verification dependencies retained pending closure review' };
+  const excluded: { path: string; sha256: string; reason: string }[] = [];
+  return { ...plan, excluded, fingerprint, retainedSdkLibraries: names,
+    retainedReason: 'All remaining SDK libraries and Maven declarations retained; advertising dependency pruning deferred pending validated dependency closure and real build/runtime acceptance' };
 }

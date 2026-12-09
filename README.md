@@ -91,7 +91,7 @@ node dist/cli/index.js gradle build --sdk-version 4.87 --android-sdk "C:\Android
 - CI 使用合成目录与注入的进程执行器验证编排、缓存门禁、离线参数和 APK 报告，不下载/提交 SDK 二进制，也不声称 CI 已完成真实 Android 构建。Windows 实机 Gradle 离线构建仍需使用用户本地 SDK 与缓存验收。
 
 
-## P5 业务 APK 离线构建（实验性，待真实 Android 验收）
+## P5 业务 APK 离线构建（实验性）
 
 ```powershell
 node dist/cli/index.js gradle build --sdk-version 4.87 --android-sdk "C:\Android\Sdk" --java-home "C:\Java\jdk-17" --workspace "D:\Project\_uxbuilder-p5" --gradle-user-home "$env:USERPROFILE\.gradle" --business-output "D:\Project\compiled\app-android" --application-id "example.business" --icon-root "D:\Project\your-app"
@@ -102,5 +102,6 @@ node dist/cli/index.js gradle build --sdk-version 4.87 --android-sdk "C:\Android
 - 业务装配报告保留插件依赖版本差异、注册信息及待验证事项。仅在业务 UTS 模块与 SDK 内置 uni-installApk AAR 身份和 namespace 确认重复时，从隔离副本排除该 AAR，记录 SHA256；不裁剪其他非广告 SDK AAR，也不强制降级 Maven 依赖。应用名称通过 application 节点合并 tools:replace 属性规则；实际依赖解析、Manifest 合并及业务运行时仍需验收。Gradle 成功不代表应用已完成实机验收；业务构建报告明确记录 buildKind=business、businessVerified=false。
 - 清理 SDK 的 14 项示例推送/认证 metadata（值为 111）；业务未声明对应模块时，使用 application 级别、按名称匹配的 tools:node="remove" 阻止 uni-push AAR 的 PUSH_APPID 与 uni-verify AAR 的 GETUI_APPID、GY_APP_ID 重新参与 Manifest 合并。已配置的非示例值和其他 SDK 配置保留，不填虚假或空占位符。启用 uni-push / uni-verify 时必须已有明确有效的对应 android:value，缺少则拒绝装配；本阶段不新增推送凭据映射或服务商配置支持。
 - P5 对本地 SDK AAR 和业务 UTS Manifest 中可解析的 Provider authority 做装配前检查。仅在确认核心与广告 Provider 冲突且未声明广告模块时，添加精确的广告 Provider remove 规则，保留核心 Provider。其他冲突拒绝构建。dependencySelection 记录保留库、排除库及其 SHA256、Maven 决策和移除的 Provider；推送 AAR、个验共享库及未确认 Maven 依赖继续保留，最终合并 Manifest 仍需验收。
-- P5 仅在 4.87 SDK 二进制清单 SHA256 匹配已审查版本、业务模块及 UTS 声明属于已审查范围且生成 Kotlin 无广告/推送/云功能引用时，从隔离副本排除精确广告 AAR 组及对应 ads-lite 声明；否则保留全部。报告记录排除项 SHA256、保留项及阻塞原因。uni-cloud-client 对 uni-push 存在反射引用，个验依赖个推公共组件，因此本轮保留这些库，完整 Maven 传递关系和运行验收仍待确认。
+- P5 当前保留广告 AAR 及对应 Maven 声明，不主动裁剪。SDK 清单匹配、插件同名和源码关键词检查不足以证明不存在原生或反射依赖；报告记录保留项、清单指纹及裁剪暂缓原因。恢复裁剪前，需要验证实际业务和插件输入的依赖闭包，并完成裁剪后的真实构建与运行验收。uni-cloud-client、uni-push 和个验共享库继续保留。
+- 本轮已完成 Windows 真实 4.87 业务离线构建，Logo 弹窗、登录和扫码已通过真机复验。应用内更新安装按用户要求暂缓，仍未验证；报告保留 businessVerified=false。
 - 仅用于可信的本地业务产物和 SDK。不要提交私有源码、图标、日志、签名或 APK。
