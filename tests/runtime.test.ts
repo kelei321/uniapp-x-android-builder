@@ -59,11 +59,70 @@ describe('4.87 business runtime configuration', () => {
     expect(stripDemoLaunchSchemes(xml)).toBe('<manifest><application><activity android:name=".Main"/></application></manifest>');
     expect(() => stripDemoLaunchSchemes(xml.replace('uniappxhello', 'custom'))).toThrow('Unexpected SDK demo scheme');
   });
-  it('removes only known push placeholders and refuses unsupported business push configuration', () => {
-    const demo = '<meta-data android:name="GETUI_APPID" android:value="111" tools:replace="android:value"/>';
-    const other = '<meta-data android:name="example.other" android:value="111" tools:replace="android:value"/>';
-    const real = '<meta-data android:name="PUSH_APPID" android:value="real-value" tools:replace="android:value"/>';
-    expect(stripDemoPushPlaceholders(demo + other + real, {})).toBe(other + real);
-    expect(() => stripDemoPushPlaceholders(demo, { 'uni-push': {} })).toThrow('not supported');
+  const wrap = (body: string) => '<manifest xmlns:android="http://schemas.android.com/apk/res/android"><application>' + body + '</application></manifest>';
+  const demo = (name: string) => '<meta-data android:name="' + name + '" android:value="111" tools:replace="android:value"/>';
+  const real = (name: string) => '<meta-data android:name="' + name + '" android:value="valid-config" tools:replace="android:value"/>';
+  const marker = (name: string) => '<meta-data android:name="' + name + '" tools:node="remove"/>';
+  const keys = ['PUSH_APPID', 'GETUI_APPID', 'GY_APP_ID'];
+  it('cleans all 14 SDK demo values and blocks only the three actual AAR placeholders', () => {
+    const demoKeys = [...keys, 'MIPUSH_APPID', 'MIPUSH_APPKEY', 'MEIZUPUSH_APPID', 'MEIZUPUSH_APPKEY',
+      'OPPOPUSH_APPKEY', 'OPPOPUSH_APPSECRET', 'com.huawei.hms.client.appid', 'com.vivo.push.app_id',
+      'com.hihonor.push.app_id', 'dcloud_unipush_auto_notification', 'com.vivo.push.api_key'];
+    const result = stripDemoPushPlaceholders(wrap(demoKeys.map(demo).join('')), {});
+    expect(result).not.toContain('android:value="111"');
+    expect(result.match(/tools:node="remove"/g)).toHaveLength(3);
+    for (const key of keys) expect(result).toContain(marker(key));
+    expect(result.match(/xmlns:tools=/g)).toHaveLength(1);
+    expect(stripDemoPushPlaceholders(result, {})).toBe(result);
+  });
+  it('adds exact removal markers even when the original demo metadata is absent', () => {
+    const xml = wrap('<activity android:name=".Main"/>').replace('<manifest ', '<manifest xmlns:tools="http://schemas.android.com/tools" ');
+    const result = stripDemoPushPlaceholders(xml, {});
+    expect(result).toContain('<activity android:name=".Main"/>');
+    for (const key of keys) expect(result).toContain(marker(key));
+    expect(result.match(/xmlns:tools=/g)).toHaveLength(1);
+  });
+  it('preserves configured values, unrelated metadata, nested components, comments and applicationId', () => {
+    const other = demo('example.other');
+    const nested = '<activity android:name=".A">' + demo('PUSH_APPID') + '</activity>';
+    const comment = '<!-- ' + demo('GETUI_APPID') + ' -->';
+    const provider = '<provider android:authorities="$'+'{applicationId}.example"/>';
+    const config = real('PUSH_APPID');
+    const result = stripDemoPushPlaceholders(wrap(other + nested + comment + provider + config + demo('GETUI_APPID')), {});
+    for (const item of [other, nested, comment, provider, config]) expect(result).toContain(item);
+    expect(result).not.toContain(marker('PUSH_APPID'));
+    expect(result).toContain(marker('GETUI_APPID'));
+    expect(result).toContain(marker('GY_APP_ID'));
+  });
+  it('preserves enabled push and verification values independently', () => {
+    const push = stripDemoPushPlaceholders(wrap(real('PUSH_APPID') + demo('GETUI_APPID') + demo('GY_APP_ID')), { 'uni-push': {} });
+    expect(push).toContain(real('PUSH_APPID'));
+    expect(push).not.toContain(marker('PUSH_APPID'));
+    expect(push).toContain(marker('GETUI_APPID'));
+    expect(push).toContain(marker('GY_APP_ID'));
+    const verify = stripDemoPushPlaceholders(wrap(demo('PUSH_APPID') + real('GETUI_APPID') + real('GY_APP_ID')), { 'uni-verify': {} });
+    expect(verify).toContain(marker('PUSH_APPID'));
+    expect(verify).toContain(real('GETUI_APPID'));
+    expect(verify).toContain(real('GY_APP_ID'));
+    const both = stripDemoPushPlaceholders(wrap(keys.map(real).join('')), { 'uni-push': {}, 'uni-verify': {} });
+    for (const key of keys) {
+      expect(both).toContain(real(key));
+      expect(both).not.toContain(marker(key));
+    }
+  });
+  it('fails closed for enabled modules without valid values instead of using demo or empty placeholders', () => {
+    expect(() => stripDemoPushPlaceholders(wrap(demo('PUSH_APPID')), { 'uni-push': {} })).toThrow('explicit valid PUSH_APPID');
+    expect(() => stripDemoPushPlaceholders(wrap(demo('GETUI_APPID')), { 'uni-verify': {} })).toThrow('explicit valid GETUI_APPID');
+    expect(() => stripDemoPushPlaceholders(wrap(real('GETUI_APPID')), { 'uni-verify': {} })).toThrow('explicit valid GY_APP_ID');
+    expect(() => stripDemoPushPlaceholders(wrap(real('PUSH_APPID').replace('valid-config', '')), { 'uni-push': {} })).toThrow('explicit valid PUSH_APPID');
+    expect(() => stripDemoPushPlaceholders(wrap(real('PUSH_APPID').replace('valid-config', '$'+'{PUSH_APPID}')), { 'uni-push': {} })).toThrow('explicit valid PUSH_APPID');
+  });
+  it('preserves existing resource metadata and rejects duplicate keys or a conflicting tools namespace', () => {
+    const config = '<meta-data android:name="PUSH_APPID" android:resource="@string/appid"/>';
+    const result = stripDemoPushPlaceholders(wrap(config), {});
+    expect(result).toContain(config);
+    expect(result).not.toContain(marker('PUSH_APPID'));
+    expect(() => stripDemoPushPlaceholders(wrap(demo('PUSH_APPID') + real('PUSH_APPID')), {})).toThrow('Unexpected SDK push metadata');
+    expect(() => stripDemoPushPlaceholders(wrap('').replace('<manifest ', '<manifest xmlns:tools="wrong" '), {})).toThrow('Unexpected SDK tools namespace');
   });
 });

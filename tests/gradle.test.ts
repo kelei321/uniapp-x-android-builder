@@ -186,7 +186,9 @@ function businessFixture() {
   put(project, 'uniappx/src/main/java/index.kt', 'package uni.UNIHelloUniAppX\n');
   put(project, 'uniappx/src/main/assets/apps/__UNI__HelloUniAppX/www/manifest.json', '{}');
   put(project, 'uniappx/src/main/AndroidManifest.xml', '<manifest><application><meta-data android:name="DCLOUD_UNI_APPID" android:value="__UNI__HelloUniAppX"/></application></manifest>');
-  put(project, 'app/src/main/AndroidManifest.xml', '<manifest><application android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher_round" android:label="@string/app_name"><activity android:label="@string/app_name"/></application></manifest>');
+  put(project, 'app/src/main/AndroidManifest.xml', '<manifest xmlns:android="http://schemas.android.com/apk/res/android" xmlns:tools="http://schemas.android.com/tools"><application android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher_round" android:label="@string/app_name"><activity android:label="@string/app_name"/>' +
+    ['PUSH_APPID', 'GETUI_APPID', 'GY_APP_ID'].map(name => '<meta-data android:name="' + name + '" android:value="111" tools:replace="android:value"/>').join('') +
+    '</application></manifest>');
   put(project, 'app/src/main/java/com/example/uniappx_native_package/MainActivity.kt', 'package com.example.uniappx_native_package\n// R.layout.main_activity\n// UniAppXSDK.start(null, this@MainActivity)\n');
   const field = (name: string, type = 'String') => "    buildConfigField '" + type + "', '" + name + "', '" + (type === 'String[]' ? '{}' : '"[]"') + "'\n";
   put(project, 'app/build.gradle', 'android {\n    namespace "com.example.uniappx_native_package"\n    defaultConfig {\n        applicationId "com.example.uniappx_native_package"\n        versionCode 1\n        versionName "1.0"\n' +
@@ -204,6 +206,11 @@ describe('P5 business offline build integration', () => {
     const delegate = runner({}, seen);
     const verifyRunner: GradleRunner = (executable, args, cwd, env, timeout, platform) => {
       expect(readFileSync(join(cwd, 'app/build.gradle'), 'utf8')).toContain('applicationId "example.business"');
+      const manifest = readFileSync(join(cwd, 'app/src/main/AndroidManifest.xml'), 'utf8');
+      for (const name of ['PUSH_APPID', 'GETUI_APPID', 'GY_APP_ID']) {
+        expect(manifest).toContain('<meta-data android:name="' + name + '" tools:node="remove"/>');
+      }
+      expect(manifest).not.toContain('android:value="111"');
       expect(readFileSync(join(cwd, 'uniappx/src/main/java/index.kt'), 'utf8')).toContain('uni.UNITEST123');
       expect(existsSync(join(cwd, 'uniappx/src/main/assets/apps/__UNI__HelloUniAppX'))).toBe(false);
       expect(existsSync(join(cwd, 'app/src/main/res/mipmap-hdpi/uxbuilder_launcher.png'))).toBe(true);

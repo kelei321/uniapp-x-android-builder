@@ -111,8 +111,62 @@ const pushPlaceholders = new Set([
   'com.hihonor.push.app_id', 'dcloud_unipush_auto_notification', 'GY_APP_ID', 'com.vivo.push.api_key',
 ]);
 
+// These are the only non-applicationId placeholders in the 4.87 SDK AAR manifests.
+const libraryPlaceholders = [
+  ['PUSH_APPID', 'uni-push'],
+  ['GETUI_APPID', 'uni-verify'],
+  ['GY_APP_ID', 'uni-verify'],
+] as const;
+
 export function stripDemoPushPlaceholders(xml: string, declared: Record<string, unknown>): string {
-  if (Object.hasOwn(declared, 'uni-push')) throw new Error('Business push configuration is not supported by the 4.87 adapter');
-  return xml.replace(/<meta-data\s+android:name="([A-Za-z0-9_.]+)"\s+android:value="111"\s+tools:replace="android:value"\s*\/>/g,
-    (tag, name: string) => pushPlaceholders.has(name) ? '' : tag);
+  const application = /(<application(?=\s|>)[^>]*>)([\s\S]*?)(<\/application\s*>)/g;
+  if ([...xml.matchAll(application)].length !== 1) throw new Error('Unexpected SDK application node for push configuration');
+  const metadata = new Map<string, { value: string | undefined; removed: boolean; demo: boolean }>();
+  const attribute = (tag: string, name: string) => new RegExp('\\s+' + name + '\\s*=\\s*(["\'])([^"\']*)\\1').exec(tag)?.[2];
+  xml = xml.replace(application, (_tag, open: string, body: string, close: string) => {
+    let depth = 0;
+    // Only application-level metadata participates in these conflicts; leave comments and nested components alone.
+    body = body.replace(/<!--[\s\S]*?-->|<\/?[A-Za-z_][\w:.-]*(?=\s|\/?>)(?:[^>"']|"[^"]*"|'[^']*')*>/g, tag => {
+      if (tag.startsWith('<!--')) return tag;
+      if (tag.startsWith('</')) { depth--; return tag; }
+      const direct = depth === 0;
+      const selfClosing = /\/\s*>$/.test(tag);
+      if (!selfClosing) depth++;
+      if (!direct || !/^<meta-data(?=\s|\/?>)/.test(tag)) return tag;
+      const name = attribute(tag, 'android:name');
+      if (!name || !pushPlaceholders.has(name)) return tag;
+      if (!selfClosing || metadata.has(name)) throw new Error('Unexpected SDK push metadata: ' + name);
+      const value = attribute(tag, 'android:value');
+      const removed = attribute(tag, 'tools:node') === 'remove';
+      if (value === '111') {
+        if (attribute(tag, 'tools:replace') !== 'android:value' || removed) throw new Error('Unexpected SDK demo push metadata: ' + name);
+        metadata.set(name, { value: undefined, removed: false, demo: true });
+        return '';
+      }
+      metadata.set(name, { value, removed, demo: false });
+      return tag;
+    });
+    if (depth !== 0) throw new Error('Unexpected SDK application child layout');
+    for (const [name, module] of libraryPlaceholders) {
+      const entry = metadata.get(name);
+      if (Object.hasOwn(declared, module)) {
+        // Do not invent credentials or remove a declared feature's configuration.
+        if (!entry?.value?.trim() || entry.removed || /\$\{/.test(entry.value)) {
+          throw new Error('Business ' + module + ' configuration is not supported without an explicit valid ' + name + ' value');
+        }
+      } else if (!entry || entry.demo) {
+        body += '\n        <meta-data android:name="' + name + '" tools:node="remove"/>\n    ';
+      }
+    }
+    return open + body + close;
+  });
+  const root = /<manifest\b[^>]*>/g;
+  const roots = [...xml.matchAll(root)];
+  if (roots.length !== 1) throw new Error('Unexpected SDK manifest root for push configuration');
+  const header = roots[0]![0];
+  const toolsUri = 'http://schemas.android.com/tools';
+  const namespace = attribute(header, 'xmlns:tools');
+  if (namespace !== undefined && namespace !== toolsUri) throw new Error('Unexpected SDK tools namespace');
+  if (namespace === undefined) xml = xml.replace(root, () => header.slice(0, -1) + ' xmlns:tools="' + toolsUri + '">');
+  return xml;
 }
