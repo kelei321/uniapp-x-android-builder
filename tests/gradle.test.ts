@@ -273,7 +273,8 @@ function releaseFixture(business = false) {
   return { ...f, business: businessInput?.business, keystore, credentials };
 }
 type SeenReleaseCall = { args: string[]; env: NodeJS.ProcessEnv; cwd: string };
-function releaseRunner(applicationId: string, seen: SeenReleaseCall[] = [], options: { buildFailure?: boolean; signFailure?: boolean; omitR8?: boolean } = {}): GradleRunner {
+function releaseRunner(applicationId: string, seen: SeenReleaseCall[] = [], options: { buildFailure?: boolean; signFailure?: boolean; omitR8?: boolean;
+  resourceTask?: 'shrinkReleaseRes' | 'convertShrunkResourcesToBinaryRelease' | 'optimizeReleaseResources' } = {}): GradleRunner {
   const delegate = runner();
   return (executable, args, cwd, env, timeout, platform) => {
     seen.push({ args, env, cwd });
@@ -283,7 +284,7 @@ function releaseRunner(applicationId: string, seen: SeenReleaseCall[] = [], opti
       put(cwd, 'app/build/outputs/apk/release/app-release-unsigned.apk', 'unused');
       writeFileSync(join(cwd, 'app/build/outputs/apk/release/app-release-unsigned.apk'), zipFixture(apkFixtureFiles()));
       if (!options.omitR8) put(cwd, 'app/build/outputs/mapping/release/mapping.txt', 'synthetic mapping');
-      return ok((options.omitR8 ? '' : '> Task :app:minifyReleaseWithR8\n> Task :app:shrinkReleaseRes\n') + 'BUILD SUCCESSFUL');
+      return ok((options.omitR8 ? '' : '> Task :app:minifyReleaseWithR8\n> Task :app:' + (options.resourceTask ?? 'shrinkReleaseRes') + '\n') + 'BUILD SUCCESSFUL');
     }
     if (executable.endsWith('zipalign.exe')) {
       if (!args.includes('-c')) copyFileSync(args.at(-2)!, args.at(-1)!);
@@ -303,6 +304,17 @@ function releaseRunner(applicationId: string, seen: SeenReleaseCall[] = [], opti
 }
 
 describe('P7 Release build and signing', () => {
+  it.each(['convertShrunkResourcesToBinaryRelease', 'optimizeReleaseResources'] as const)('requires real shrinking evidence rather than generic optimization: %s', resourceTask => {
+    const f = releaseFixture();
+    const build = () => buildAndroidOffline({ sdkVersion: '4.87', androidSdk: f.android, javaHome: f.java, workspace: f.workspace,
+      gradleUserHome: f.gradleHome, platform: 'win32', buildType: 'release' }, f.registry,
+    releaseRunner('example.release', [], { resourceTask }));
+    if (resourceTask === 'convertShrunkResourcesToBinaryRelease') {
+      expect(build()).toMatchObject({ passed: true, r8Executed: true, resourceShrinkingEnabled: true, validationPassed: true });
+    } else {
+      expect(build).toThrow('Release R8/resource shrinking execution evidence is missing');
+    }
+  });
   it.each([false, true])('builds, aligns, signs and validates a Release APK (business=%s)', business => {
     const f = releaseFixture(business), seen: SeenReleaseCall[] = [];
     const result = buildAndroidOffline({ sdkVersion: '4.87', androidSdk: f.android, javaHome: f.java, workspace: f.workspace,
