@@ -68,7 +68,8 @@ export function validateApk(options: { apkPath: string; androidSdk: string; java
     const bytes = readFileSync(options.apkPath);
     report.apkSize = bytes.length;
     report.apkSha256 = createHash('sha256').update(bytes).digest('hex');
-    archive = new ZipArchive(bytes);
+    // APK paths are case-sensitive and are never extracted onto the host filesystem.
+    archive = new ZipArchive(bytes, { caseSensitivePaths: true });
     for (const entry of archive.entries) archive.read(entry);
     report.zipIntegrityVerified = true;
   });
