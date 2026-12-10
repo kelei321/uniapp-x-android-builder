@@ -85,7 +85,7 @@ export function requireRuntimeRegistrations(libRoot: string, names: readonly str
   if (required.size) throw new Error('Optimization excludes runtime registration classes: ' + [...required].join(', '));
 }
 
-export function configureOptimization(project: string, config: OptimizationConfig, distribute: Record<string, unknown>) {
+export function configureOptimization(project: string, config: OptimizationConfig, distribute: Record<string, unknown>, buildType: 'debug' | 'release' = 'debug') {
   const declared = distribute.abiFilters;
   const abiFilters = config.abiFilters ?? declared ?? ['arm64-v8a'];
   if (!Array.isArray(abiFilters) || !abiFilters.length || !abiFilters.every(abi => typeof abi === 'string' && /^(?:arm64-v8a|armeabi-v7a|x86|x86_64)$/.test(abi)) || new Set(abiFilters).size !== abiFilters.length) {
@@ -94,27 +94,36 @@ export function configureOptimization(project: string, config: OptimizationConfi
   if (distribute.disableLegacyPackaging !== undefined && typeof distribute.disableLegacyPackaging !== 'boolean') throw new Error('Invalid disableLegacyPackaging');
   const path = join(project, 'app/build.gradle');
   let app = readFileSync(path, 'utf8');
-  const shrink = config.minify ? [
-    '    buildTypes { debug {',
-    '        minifyEnabled true',
-    '        shrinkResources true',
-    "        proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'uxbuilder-rules.pro'",
-    '    } }',
-  ] : [];
-  app += '\n// P6 optimization applies to the isolated validation APK only.\nandroid {\n' + [
+  app += '\n// ABI/JNI packaging configuration for the isolated project.\nandroid {\n' + [
     "    defaultConfig { ndk { abiFilters " + abiFilters.map(abi => "'" + abi + "'").join(', ') + ' } }',
     '    packaging { jniLibs { useLegacyPackaging = ' + String(distribute.disableLegacyPackaging !== true) + ' } }',
-    ...shrink,
     '}', '',
   ].join('\n');
   writeFileSync(path, app);
-  if (config.minify) writeFileSync(join(project, 'app/uxbuilder-rules.pro'), [
+  configureShrinking(project, buildType, config.minify, config.keepClasses);
+  return { abiFilters: abiFilters as string[], compressedNativeLibraries: distribute.disableLegacyPackaging !== true, minify: config.minify,
+    shrinkResources: config.minify, signing: buildType === 'debug' ? 'debug' : 'local-keystore', dependencyClosure: config.sdkLibraries ? 'explicit configuration; runtime acceptance required' : 'all SDK libraries retained' };
+}
+
+/** Configure only the requested app build type; library consumer rules remain intact. */
+export function configureShrinking(project: string, buildType: 'debug' | 'release', minify: boolean, keepClasses: readonly string[] = []) {
+  if (buildType === 'debug' && !minify) return;
+  const path = join(project, 'app/build.gradle');
+  writeFileSync(path, readFileSync(path, 'utf8') + [
+    '\nandroid { buildTypes { ' + buildType + ' {',
+    ...(buildType === 'release' ? ['    debuggable false', '    signingConfig null'] : []),
+    '    minifyEnabled ' + String(minify),
+    '    shrinkResources ' + String(minify),
+    ...(minify ? ["    proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'uxbuilder-rules.pro'"] : []),
+    '} } }', '',
+  ].join('\n'));
+  if (minify) writeFileSync(join(project, 'app/uxbuilder-rules.pro'), [
     '# Runtime registration, UTS JSON models and SDK JNI/reflection entry points.',
     '-keep class **.BuildConfig { *; }',
     '-keep class io.dcloud.** { *; }',
     '-keep class uts.** { *; }',
     '-keep class uni.** { *; }',
-    ...(config.keepClasses ?? []).map(name => '-keep class ' + name + ' { *; }'),
+    ...keepClasses.map(name => '-keep class ' + name + ' { *; }'),
     '-keepclasseswithmembernames,includedescriptorclasses class * { native <methods>; }',
     '-keepattributes Signature,InnerClasses,EnclosingMethod,*Annotation*',
     '# Fastjson 1.2.83 optional adapters; suppress by referring adapter, not missing target.',
@@ -125,6 +134,4 @@ export function configureOptimization(project: string, config: OptimizationConfi
     '-dontwarn com.alibaba.fastjson.support.jaxrs.**',
     '-dontwarn com.alibaba.fastjson.support.springfox.SwaggerJsonSerializer', '',
   ].join('\n'), { flag: 'wx' });
-  return { abiFilters: abiFilters as string[], compressedNativeLibraries: distribute.disableLegacyPackaging !== true, minify: config.minify,
-    shrinkResources: config.minify, signing: 'debug', dependencyClosure: config.sdkLibraries ? 'explicit configuration; runtime acceptance required' : 'all SDK libraries retained' };
 }

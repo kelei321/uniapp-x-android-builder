@@ -19,9 +19,9 @@
 - 所有功能改动通过 PR、Code Review 和 CI 后合并。
 - 不提交签名证书、密码、私有业务源码或未经授权的 SDK 文件。
 
-## 当前实现（P0）
+## P0 工程基线
 
-当前仅提供 CLI 工程基线、帮助和版本查询，尚不支持 Android 打包。
+P0 建立 CLI、帮助、版本查询和 CI 基线。当前 Android 构建与验证能力见下方 P4～P7。
 
 要求 Node.js 22.x（至少 22.12）及 npm 10.x。
 
@@ -121,7 +121,7 @@ node dist/cli/index.js gradle build --sdk-version 4.87 --android-sdk "C:\Android
 
 - `abiFilters` 优先使用优化配置，其次读取导出 Manifest 的 `app-android.distribute.abiFilters`，均未配置时使用 arm64-v8a。选择的 ABI 必须受到业务插件及其原生库支持。
 - 默认压缩 `.so`；导出 Manifest 中 `disableLegacyPackaging=true` 时保留未压缩原生库。该字段与 Gradle `jniLibs.useLegacyPackaging` 含义相反。[DCloud 配置说明](https://doc.dcloud.net.cn/uni-app-x/collocation/manifest-android.html#应用支持cpu类型-abifilters)
-- `minify` 默认 true：启用 R8 代码缩减和资源缩减。当前仍构建 debug 签名验证包，AGP 不对 debuggable 构建执行代码优化和混淆；正式 Release 与签名属于 P7。
+- `minify` 默认 true：启用 R8 代码缩减和资源缩减。P6 默认构建 debug 签名验证包，AGP 不对 debuggable 构建执行代码优化和混淆；P7 的 `--build-type release` 将这些规则应用到 Release。
 
 需要继续裁剪依赖时，针对实际业务和插件审核完整配置：
 
@@ -133,3 +133,52 @@ node dist/cli/index.js gradle build --sdk-version 4.87 --android-sdk "C:\Android
 依赖选择必须同时启用 R8。白名单是配置作者对依赖范围的声明，R8 静态检查不能证明动态反射、JNI 或服务端下发路径完整，也不能替代安装后的登录、Logo 弹窗、扫码等业务复验。不要仅凭插件 ID 或源码关键词自动裁剪。
 
 业务装配报告记录运行时保留/排除的 SDK 库及排除项 SHA256、移除的模板 Maven 声明和补充坐标；Gradle 报告记录 ABI、压缩方式、缩减开关、APK 字节数及日志。依赖未缓存仍离线失败，不自动联网。优化配置可能暴露私有插件信息，保留在本地，勿提交业务产物、SDK 或 APK。
+
+## P7 正式 Release 与 APK 深度验证
+
+在现有 `gradle build` 命令中增加 `--build-type release`。不指定时仍构建 Debug；业务参数组合、P6 优化配置和离线缓存要求保持原用法。SDK 示例和业务 APK 均支持 Release。
+
+### 在本地终端提供签名材料
+
+使用已有的正式 keystore，放在 SDK、业务输入和构建工作区之外。工具只读取它，不复制或生成签名材料。不要把密码发到聊天、写进 CLI 参数、Gradle 文件或仓库。
+
+以下 PowerShell 示例通过交互输入设置当前进程的环境变量，构建结束后清除密码：
+
+```powershell
+$env:UXBUILDER_ANDROID_KEYSTORE = 'D:\keys\release.jks'
+$env:UXBUILDER_ANDROID_KEY_ALIAS = 'release'
+$store = Read-Host 'Store password' -AsSecureString
+$key = Read-Host 'Key password' -AsSecureString
+try {
+  $env:UXBUILDER_ANDROID_STORE_PASSWORD = [System.Net.NetworkCredential]::new('', $store).Password
+  $env:UXBUILDER_ANDROID_KEY_PASSWORD = [System.Net.NetworkCredential]::new('', $key).Password
+  node dist/cli/index.js gradle build --sdk-version 4.87 --build-type release `
+    --android-sdk 'D:\Android\Sdk' --java-home 'C:\Java\jdk-17' `
+    --workspace 'D:\Project\builder-workspaces' --gradle-user-home "$env:USERPROFILE\.gradle" `
+    --business-output 'D:\Project\compiled\app-android' --application-id 'example.business' `
+    --icon-root 'D:\Project\your-app' --optimization-config 'D:\Project\optimization.json'
+  if ($LASTEXITCODE -ne 0) { throw 'Release build failed; inspect the reported workspace logs' }
+} finally {
+  Remove-Item Env:UXBUILDER_ANDROID_STORE_PASSWORD, Env:UXBUILDER_ANDROID_KEY_PASSWORD -ErrorAction SilentlyContinue
+  $store.Dispose()
+  $key.Dispose()
+}
+```
+
+构建 SDK 示例时省略三个业务参数及 `--optimization-config`。缺少任何签名变量、keystore 不是可读的非空普通文件或路径不安全时，预检拒绝执行。密码仅传给 apksigner 的 `env:` 参数对应环境；Gradle、Java 版本探测和 APK 验证子进程不接收这些签名变量。日志和失败消息对密码脱敏。
+
+### 最终 APK 必须通过验证
+
+Release 在隔离 SDK 副本运行 `:app:assembleRelease --offline`，默认开启应用级 R8 和资源缩减，不修改库模块的 consumer rules。P6 配置中的显式 `minify=false` 可关闭两者；依赖裁剪仍要求 R8。保留官方优化规则、DCloud/UTS/业务模型、BuildConfig、JNI 入口及 `keepClasses`；配置仅作用于选中的 buildType。R8 开启时还检查任务日志及 Release mapping 文件。
+
+构建先产生 unsigned APK，再使用已安装的 zipalign 做 16 KiB 原生库页对齐，通过本地 keystore 的指定 alias 签名，最后验证 `artifacts/app-release.apk`。签名之后不再改变 APK；签名失败不会采用 Debug key 或返回 unsigned 包。[Android 签名和对齐顺序](https://developer.android.com/tools/apksigner)、[zipalign 参数](https://developer.android.com/tools/zipalign)
+
+- 复用 ZIP 结构、路径和数量/大小限制，并读取每个条目验证解压长度与 CRC。
+- 使用 `zipalign -c -P 16 -v 4` 和 `apksigner verify --verbose --print-certs` 检查最终文件，提取证书 SHA256，拒绝多个签名者和 Android Debug 证书作为 Release 验收结果。
+- 使用 aapt2 读取最终二进制 Manifest，核对 applicationId、versionCode、versionName，并拒绝 debuggable Release。
+- 核对实际 ABI 与显式 ABI 配置；检查 `.so` 路径、ELF 类别和机器类型，检查连续 DEX 文件、DEX 魔数和声明长度。
+- APK 验证模块 `packages/builder-core/apk-validation.ts` 可独立调用，传入 APK 路径、Android SDK、JDK 和期望身份/构建类型/ABI。它不执行 APK 中的代码，也不依赖 unzip 或外网。缺少工具记入 `pendingValidations`，失败记入 `failures`；不伪造通过状态。
+
+`gradle-build-report.json` 区分 `buildType`、`buildKind`、构建成功及 `validationPassed`，记录版本、最终 `apkPath`（同时保留原 `apk` 字段）、字节数、SHA256、证书指纹、各项验证、ABI/SO/DEX、R8 配置及执行证据。Release 另保存 `apk-validation-report.json` 和工具诊断日志。Debug 默认维持既有构建检查，深度验证项保留为未验证，不能当作正式交付。
+
+正式签名环境缺失时，只能完成自动化测试和不需要私钥的本地验证；不能宣称已产出正式签名 Release。构建和 APK 检查也不代表真机业务通过。P8 再执行真机安装、覆盖升级、应用内更新和完整业务验收。

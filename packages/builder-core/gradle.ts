@@ -5,7 +5,10 @@ import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { SdkRegistry } from './sdk/registry.js';
 import { assembleBusinessProject } from './business.js';
-import { readOptimizationConfig } from './optimization.js';
+import { configureShrinking, readOptimizationConfig } from './optimization.js';
+import { emptyApkValidation, findAndroidTools, validateApk } from './apk-validation.js';
+import type { ApkIdentity } from './apk-validation.js';
+import { readSigningEnvironment, SIGNING_ENV, signingRedactor, withoutSigningEnvironment } from './signing.js';
 
 type SdkVerifier = Pick<SdkRegistry, 'verify'>;
 export type GradleProcessResult = { status: number | null; stdout: Buffer; stderr: Buffer; error?: Error };
@@ -20,6 +23,7 @@ type GradleOptions = {
   timeoutMs?: number;
   business?: { output: string; applicationId: string; iconRoot: string };
   optimizationConfig?: string;
+  buildType?: 'debug' | 'release';
 };
 
 function within(parent: string, child: string): boolean {
@@ -152,6 +156,11 @@ const defaultRunner: GradleRunner = (executable, args, cwd, env, timeout, platfo
 };
 
 export function buildAndroidOffline(options: GradleOptions, registry: SdkVerifier = new SdkRegistry(), runner: GradleRunner = defaultRunner) {
+  const buildType = options.buildType ?? 'debug';
+  if (buildType !== 'debug' && buildType !== 'release') throw new Error('Invalid build type; expected debug or release');
+  const redact = signingRedactor();
+  const signing = buildType === 'release' ? readSigningEnvironment() : undefined;
+  const task = buildType === 'release' ? ':app:assembleRelease' : ':app:assembleDebug';
   const buildKind = options.business ? 'business' : 'sample';
   if (options.optimizationConfig && !options.business) throw new Error('Optimization config requires a business build');
   const optimization = options.optimizationConfig ? readOptimizationConfig(options.optimizationConfig) : undefined;
@@ -203,29 +212,36 @@ export function buildAndroidOffline(options: GradleOptions, registry: SdkVerifie
     forbidden.push(businessInputs.output, businessInputs.iconRoot);
   }
   const root = workspaceRoot(options.workspace, forbidden);
+  if (signing && [root, sdkRoot, ...(businessInputs ? [businessInputs.output, businessInputs.iconRoot] : [])].some(path => within(path, signing.keystore))) {
+    throw new Error('Signing keystore must be outside build workspaces, SDK and business inputs');
+  }
   const workspace = mkdtempSync(join(root, businessInputs ? 'p5-' : 'p4-'));
   const copy = join(workspace, 'sdk');
   const reports = join(workspace, 'reports');
   mkdirSync(reports);
   let project = join(copy, 'uniappxnativepackage');
   let assembly: ReturnType<typeof assembleBusinessProject> | undefined;
+  let identity: ApkIdentity | undefined;
+  let validation = emptyApkValidation();
+  let r8Enabled = false;
+  let r8Executed = false;
   const commands: { name: string; exitCode: number | null; durationMs: number }[] = [];
-  const env: NodeJS.ProcessEnv = {
+  const env: NodeJS.ProcessEnv = withoutSigningEnvironment({
     ...process.env,
     JAVA_HOME: javaHome,
     ANDROID_HOME: androidSdk,
     ANDROID_SDK_ROOT: androidSdk,
     GRADLE_USER_HOME: gradleUserHome,
-  };
-  function invoke(name: string, executable: string, args: string[], cwd: string, timeout: number): string {
+  });
+  function invoke(name: string, executable: string, args: string[], cwd: string, timeout: number, toolEnv = env): string {
     const start = Date.now();
-    const result = runner(executable, args, cwd, env, timeout, platform);
+    const result = runner(executable, args, cwd, toolEnv, timeout, platform);
     commands.push({ name, exitCode: result.status, durationMs: Date.now() - start });
     const stdout = decode(result.stdout ?? Buffer.alloc(0));
     const stderr = decode(result.stderr ?? Buffer.alloc(0));
-    writeFileSync(join(reports, name + '.stdout.log'), stdout);
-    writeFileSync(join(reports, name + '.stderr.log'), stderr);
-    if (result.error) throw new Error(name + ': ' + result.error.message);
+    writeFileSync(join(reports, name + '.stdout.log'), redact(stdout));
+    writeFileSync(join(reports, name + '.stderr.log'), redact(stderr));
+    if (result.error) throw new Error(redact(name + ': ' + result.error.message));
     if (result.status !== 0) {
       if (/no cached version|not available for offline mode|no cached resource/i.test(stdout + stderr)) {
         throw new Error('GRADLE_OFFLINE_DEPENDENCY_MISSING: ' + name + ' failed because a dependency is not cached');
@@ -235,17 +251,18 @@ export function buildAndroidOffline(options: GradleOptions, registry: SdkVerifie
     return stdout + '\n' + stderr;
   }
   function saveFailure(error: unknown): never {
-    const failure = error instanceof Error ? error.message : String(error);
+    const failure = redact(error instanceof Error ? error.message : String(error));
     writeFileSync(join(reports, 'gradle-build-report.json'), JSON.stringify({
-      passed: false, buildKind, ...(assembly ? { businessAssemblyReport: join(assembly.workspace, 'business-report.json') } : {}), sdkVersion: options.sdkVersion, sdkArchiveSha256: sdk.archiveSha256, workspace, project, gradleVersion: sdk.toolchain.gradle,
-      androidSdk, javaHome, gradleUserHome, offline: true, task: ':app:assembleDebug', commands, failure,
+      ...validation, passed: false, buildType, buildKind, ...identity, r8Enabled, r8Executed, resourceShrinkingEnabled: r8Enabled,
+      abiFilters: assembly?.optimization?.abiFilters ?? [], ...(assembly ? { businessAssemblyReport: join(assembly.workspace, 'business-report.json') } : {}), sdkVersion: options.sdkVersion, sdkArchiveSha256: sdk.archiveSha256, workspace, project, gradleVersion: sdk.toolchain.gradle,
+      androidSdk, javaHome, gradleUserHome, offline: true, task, commands, failure,
     }, null, 2));
     throw new Error(failure + '; report: ' + join(reports, 'gradle-build-report.json'));
   }
   try {
     if (businessInputs) {
       // Assemble once, inside this build workspace. Do not copy the sample over the assembled SDK.
-      assembly = assembleBusinessProject({ ...businessInputs, workspace, optimization }, registry);
+      assembly = assembleBusinessProject({ ...businessInputs, workspace, optimization, buildType }, registry);
       project = requireDirectory(assembly.project, 'assembled business project');
       if (!within(workspace, project) || !assembly.passed || !assembly.overlayApplied ||
           !assembly.launcherConfigured || assembly.applicationId !== businessInputs.applicationId ||
@@ -255,6 +272,18 @@ export function buildAndroidOffline(options: GradleOptions, registry: SdkVerifie
     } else {
       copyTree(sdkRoot, copy);
     }
+    const appGradle = readFileSync(join(project, 'app/build.gradle'), 'utf8');
+    const applicationId = /^\s*applicationId\s+["']([^"']+)["'][ \t]*$/m.exec(appGradle)?.[1];
+    const versionCode = /^\s*versionCode\s+(\d+)[ \t]*$/m.exec(appGradle)?.[1];
+    const versionName = /^\s*versionName\s+["']([^"']*)["'][ \t]*$/m.exec(appGradle)?.[1];
+    if (applicationId && versionCode && versionName !== undefined) identity = { applicationId, versionCode: Number(versionCode), versionName };
+    // Business expectations come from the exported manifest, not the generated Gradle output.
+    if (assembly) identity = { applicationId: assembly.applicationId!, versionCode: assembly.versionCode!, versionName: assembly.versionName! };
+    if (buildType === 'release' && !identity) throw new Error('Unable to read Release application identity from SDK Gradle configuration');
+    if (buildType === 'release' && !optimization) configureShrinking(project, 'release', true);
+    r8Enabled = optimization?.minify ?? buildType === 'release';
+    const tools = findAndroidTools(androidSdk, platform);
+    if (signing && (!tools.zipalign || !tools.apksignerJar || !tools.aapt2)) throw new Error('Release requires installed zipalign, apksigner.jar and aapt2');
     const gradleProject = join(project, 'build.gradle');
     requireFile(gradleProject, 'SDK Gradle root build.gradle');
     requireFile(join(project, 'settings.gradle'), 'SDK Gradle settings.gradle');
@@ -273,19 +302,41 @@ export function buildAndroidOffline(options: GradleOptions, registry: SdkVerifie
       throw new Error('Cached Gradle executable version does not match SDK wrapper');
     }
     const buildLog = invoke('gradle-build', gradle.executable,
-      ['--offline', '--no-daemon', '--console=plain', '--stacktrace', ':app:assembleDebug'],
+      ['--offline', '--no-daemon', '--console=plain', '--stacktrace', task],
       project, options.timeoutMs ?? 30 * 60_000);
     if (!/BUILD SUCCESSFUL/.test(buildLog)) throw new Error('Gradle did not report BUILD SUCCESSFUL');
-    const apk = join(project, 'app', 'build', 'outputs', 'apk', 'debug', 'app-debug.apk');
-    requireFile(apk, 'debug APK');
-    const apkBytes = readFileSync(apk);
+    r8Executed = r8Enabled && new RegExp(':app:minify' + (buildType === 'release' ? 'Release' : 'Debug') + 'WithR8\\b').test(buildLog);
+    let apk = join(project, 'app', 'build', 'outputs', 'apk', buildType, buildType === 'release' ? 'app-release-unsigned.apk' : 'app-debug.apk');
+    requireFile(apk, buildType + ' APK');
+    if (signing) {
+      if (r8Enabled && (!r8Executed || !existsSync(join(project, 'app/build/outputs/mapping/release/mapping.txt')) || !/:app:shrinkReleaseRes\b/.test(buildLog))) {
+        throw new Error('Release R8/resource shrinking execution evidence is missing');
+      }
+      const artifacts = join(workspace, 'artifacts');
+      mkdirSync(artifacts);
+      const aligned = join(artifacts, 'app-release-aligned.apk');
+      invoke('apk-align', tools.zipalign!, ['-P', '16', '-v', '4', apk, aligned], project, 120_000);
+      const signed = join(artifacts, 'app-release.apk');
+      validation = emptyApkValidation(signed);
+      const signingEnv = { ...env, ...Object.fromEntries(SIGNING_ENV.map(name => [name, process.env[name]])) };
+      invoke('apk-sign', java, ['-jar', tools.apksignerJar!, 'sign', '--ks', signing.keystore, '--ks-key-alias', signing.keyAlias,
+        '--ks-pass', 'env:UXBUILDER_ANDROID_STORE_PASSWORD', '--key-pass', 'env:UXBUILDER_ANDROID_KEY_PASSWORD', '--out', signed, aligned], project, 120_000, signingEnv);
+      apk = signed;
+      validation = validateApk({ apkPath: apk, androidSdk, javaHome, platform,
+        expected: { ...identity!, buildType, abiFilters: assembly?.optimization?.abiFilters } },
+      (name, executable, args) => invoke(name, executable, args, project, 120_000));
+      writeFileSync(join(reports, 'apk-validation-report.json'), JSON.stringify(validation, null, 2));
+      if (!validation.validationPassed) throw new Error('Release APK validation failed: ' + [...validation.failures, ...validation.pendingValidations].join('; '));
+    }
+    const apkBytes = signing ? undefined : readFileSync(apk);
     const report = {
+      ...validation, apkPath: apk, buildType, ...identity, r8Enabled, r8Executed, resourceShrinkingEnabled: r8Enabled, abiFilters: assembly?.optimization?.abiFilters ?? [],
       passed: true, buildKind, ...(assembly?.optimization ? { optimization: assembly.optimization } : {}), ...(assembly ? { businessAssemblyReport: join(assembly.workspace, 'business-report.json'), appId: assembly.appId,
         applicationId: assembly.applicationId, businessVerified: false, pendingBusinessValidation: assembly.pending.filter(item => item !== 'offline Gradle build') } : {}), sdkVersion: options.sdkVersion, sdkBuildCode: sdk.buildCode, sdkArchiveSha256: sdk.archiveSha256, workspace, project, apk,
-      apkSize: apkBytes.length, apkSha256: createHash('sha256').update(apkBytes).digest('hex'),
+      apkSize: validation.apkSize ?? apkBytes!.length, apkSha256: validation.apkSha256 ?? createHash('sha256').update(apkBytes!).digest('hex'),
       gradleVersion: sdk.toolchain.gradle, agpVersion: sdk.toolchain.agp, kotlinVersion: sdk.toolchain.kotlin,
       jdkVersion: jdk.version, androidCompileSdk: sdk.toolchain.appCompileSdk,
-      androidSdk, javaHome, gradleUserHome, offline: true, task: ':app:assembleDebug', commands,
+      androidSdk, javaHome, gradleUserHome, offline: true, task, commands,
     };
     writeFileSync(join(reports, 'gradle-build-report.json'), JSON.stringify(report, null, 2));
     registry.verify(options.sdkVersion);
