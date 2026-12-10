@@ -34,6 +34,13 @@ function runner(overrides: Record<string, string | Error> = {}, seen: string[] =
 afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true }); });
 
 describe('APK deep validation', () => {
+  it('accepts case-distinct obfuscated Android resource names without extracting them', () => {
+    const f = fixture(), files = apkFixtureFiles();
+    files['res/9N.9.png'] = Buffer.from('upper-case resource');
+    files['res/9n.9.png'] = Buffer.from('lower-case resource');
+    writeFileSync(f.apkPath, zipFixture(files));
+    expect(validateApk(f, runner())).toMatchObject({ validationPassed: true, zipIntegrityVerified: true, failures: [], pendingValidations: [] });
+  });
   it('checks all ZIP entries, native ELF/ABI, DEX, final Manifest, signature and alignment', () => {
     const f = fixture(), seen: string[] = [];
     const report = validateApk(f, runner({}, seen));

@@ -126,6 +126,31 @@ describe('bounded ZIP reader', () => {
       expect(() => new ZipArchive(zip(names.map(name => ({ name }))))).toThrow('conflicting path');
     }
   });
+  it('allows distinct case-sensitive paths only when explicitly requested for read-only archives', () => {
+    const bytes = zip([{ name: 'res/9N.9.png', data: Buffer.from('upper') }, { name: 'res/9n.9.png', data: Buffer.from('lower') },
+      { name: 'Dir/x', data: Buffer.from('one') }, { name: 'dir/x', data: Buffer.from('two') }]);
+    expect(() => new ZipArchive(bytes)).toThrow('conflicting path');
+    const archive = new ZipArchive(bytes, { caseSensitivePaths: true });
+    expect(archive.file('res/9N.9.png').toString()).toBe('upper');
+    expect(archive.file('res/9n.9.png').toString()).toBe('lower');
+    expect(archive.file('Dir/x').toString()).toBe('one');
+    expect(archive.file('dir/x').toString()).toBe('two');
+  });
+  it('still rejects exact duplicates and file/directory conflicts with case-sensitive paths', () => {
+    for (const names of [['x', 'x'], ['x', 'x/y'], ['x/y', 'x'], ['x/', 'x/'], ['é', 'e\u0301']]) {
+      expect(() => new ZipArchive(zip(names.map(name => ({ name }))), { caseSensitivePaths: true })).toThrow('conflicting path');
+    }
+  });
+  it('keeps traversal and special-entry protections in case-sensitive mode', () => {
+    for (const name of ['../outside', '/absolute', 'C:/drive', 'dir\\file', 'a//b']) {
+      expect(() => new ZipArchive(zip([{ name }]), { caseSensitivePaths: true })).toThrow('unsafe path');
+    }
+    expect(() => new ZipArchive(zip([{ name: 'link', mode: 0xa1ff }]), { caseSensitivePaths: true })).toThrow('special entry');
+  });
+  it('still checks payload CRC with case-sensitive paths', () => {
+    const archive = new ZipArchive(zip([{ name: 'res/A.xml', data: Buffer.from('bad'), badCrc: true }]), { caseSensitivePaths: true });
+    expect(() => archive.file('res/A.xml')).toThrow('CRC');
+  });
   it('caps implicit directory expansion', () => {
     const items = Array.from({ length: 400 }, (_, i) => ({
       name: [String(i), ...Array.from({ length: 55 }, (_, j) => 'd' + j), 'file'].join('/'),

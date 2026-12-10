@@ -43,7 +43,7 @@ export function isMetadata(name: string): boolean {
 
 export class ZipArchive {
   readonly entries: readonly ZipEntry[];
-  constructor(private readonly bytes: Buffer) {
+  constructor(private readonly bytes: Buffer, options: { caseSensitivePaths?: boolean } = {}) {
     const n = bytes.length;
     requireZip(n >= 22 && n <= ZIP_LIMITS.archive, 'archive size limit');
     let eocd = -1;
@@ -99,7 +99,7 @@ export class ZipArchive {
         const parts = name.split('/');
         for (let j = 1; j <= parts.length; j++) {
           const current = parts.slice(0, j).join('/');
-          const key = current.toLowerCase();
+          const key = options.caseSensitivePaths ? current : current.toLowerCase();
           const final = j === parts.length;
           const wantedDirectory = !final || directory;
           const prior = names.get(key);
