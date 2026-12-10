@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { crc32 } from 'node:zlib';
 import { afterEach, describe, expect, it } from 'vitest';
-import { configureOptimization, convergeDependencies, readOptimizationConfig, requireRuntimeRegistrations } from '../packages/builder-core/optimization.js';
+import { configureOptimization, configureShrinking, convergeDependencies, readOptimizationConfig, requireRuntimeRegistrations } from '../packages/builder-core/optimization.js';
 
 const roots: string[] = [];
 function fixture(value: unknown = {}) {
@@ -30,6 +30,25 @@ function zip(name: string, data: Buffer): Buffer {
   return Buffer.concat([local, filename, data, central, filename, end]);
 }
 describe('P6 opt-in optimization', () => {
+  it('targets Release R8 without changing Debug or losing reflection rules', () => {
+    const { root, path } = fixture({ keepClasses: ['cn.example.**'] });
+    const result = configureOptimization(root, readOptimizationConfig(path), {}, 'release');
+    expect(result.signing).toBe('local-keystore');
+    const app = readFileSync(join(root, 'app/build.gradle'), 'utf8');
+    expect(app).toContain('buildTypes { release {'); expect(app).not.toContain('buildTypes { debug {');
+    expect(app).toContain('minifyEnabled true'); expect(app).toContain('shrinkResources true');
+    expect(app).toContain("getDefaultProguardFile('proguard-android-optimize.txt')");
+    const rules = readFileSync(join(root, 'app/uxbuilder-rules.pro'), 'utf8');
+    expect(rules).toContain('-keep class cn.example.** { *; }');
+    expect(rules).not.toMatch(/-ignorewarnings|-dontwarn \*\*/);
+  });
+  it('supports an explicit nonshrinking Release while retaining signing separation', () => {
+    const { root } = fixture();
+    configureShrinking(root, 'release', false);
+    const app = readFileSync(join(root, 'app/build.gradle'), 'utf8');
+    expect(app).toContain('minifyEnabled false'); expect(app).toContain('shrinkResources false');
+    expect(app).toContain('signingConfig null'); expect(app).not.toContain('buildTypes { debug {');
+  });
   it('requires reflection registration roots in the selected AAR/JAR classpath', () => {
     const { root } = fixture();
     writeFileSync(join(root, 'canvas.aar'), zip('classes.jar', zip('io/dcloud/Canvas.class', Buffer.from('fixture'))));

@@ -1,12 +1,14 @@
-import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { crc32, deflateSync } from 'node:zlib';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { buildAndroidOffline, createWindowsBatchInvocation } from '../packages/builder-core/gradle.js';
 import type { GradleRunner } from '../packages/builder-core/gradle.js';
 import type { SdkRegistry } from '../packages/builder-core/sdk/registry.js';
 import { runCli } from '../packages/cli/commands.js';
+import { readSigningEnvironment, SIGNING_ENV } from '../packages/builder-core/signing.js';
+import { apkFixtureFiles, badging, certificate, signatureOutput, zipFixture } from './helpers/apk.js';
 
 const roots: string[] = [];
 const layout = {
@@ -65,7 +67,7 @@ function runner(options: { java?: string; gradle?: string; build?: string; creat
     return { status: 1, stdout: Buffer.alloc(0), stderr: Buffer.from('unexpected command') };
   };
 }
-afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }); });
+afterEach(() => { vi.unstubAllEnvs(); for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }); });
 
 describe('Android Gradle offline adapter', () => {
   it('preserves Windows cmd.exe quoting for Gradle batch paths and offline arguments', () => {
@@ -254,5 +256,123 @@ describe('P5 business offline build integration', () => {
     const args = ['gradle', 'build', '--sdk-version', '4.87', '--android-sdk', '/android', '--java-home', '/jdk', '--workspace', '/work'];
     expect(runCli([...args, '--business-output', '/output'], '0.1.0')).toMatchObject({ exitCode: 1, stderr: expect.stringContaining('Business build requires') });
     expect(runCli([...args, '--application-id', 'example.app'], '0.1.0')).toMatchObject({ exitCode: 1, stderr: expect.stringContaining('Business build requires') });
+  });
+});
+
+function releaseFixture(business = false) {
+  const businessInput = business ? businessFixture() : undefined;
+  const f = businessInput ?? fixture();
+  if (!business) put(f.sdk, 'uniappxnativepackage/app/build.gradle', 'android {\n defaultConfig {\n applicationId "example.release"\n versionCode 123\n versionName "1.2.3"\n }\n}\n');
+  put(f.android, 'build-tools/35.0.0/zipalign.exe');
+  put(f.android, 'build-tools/35.0.0/aapt2.exe');
+  put(f.android, 'build-tools/35.0.0/lib/apksigner.jar');
+  const keystore = join(f.root, 'release.jks');
+  writeFileSync(keystore, 'synthetic key file; signer process is mocked');
+  const credentials = [keystore, 'release alias', 'store-"secret\\value', 'key-secret-value'];
+  for (const [index, name] of SIGNING_ENV.entries()) vi.stubEnv(name, credentials[index]!);
+  return { ...f, business: businessInput?.business, keystore, credentials };
+}
+type SeenReleaseCall = { args: string[]; env: NodeJS.ProcessEnv; cwd: string };
+function releaseRunner(applicationId: string, seen: SeenReleaseCall[] = [], options: { buildFailure?: boolean; signFailure?: boolean; omitR8?: boolean } = {}): GradleRunner {
+  const delegate = runner();
+  return (executable, args, cwd, env, timeout, platform) => {
+    seen.push({ args, env, cwd });
+    const ok = (text = '') => ({ status: 0, stdout: Buffer.from(text), stderr: Buffer.alloc(0) });
+    if (args.includes(':app:assembleRelease')) {
+      if (options.buildFailure) return { status: 1, stdout: Buffer.from('BUILD FAILED'), stderr: Buffer.alloc(0) };
+      put(cwd, 'app/build/outputs/apk/release/app-release-unsigned.apk', 'unused');
+      writeFileSync(join(cwd, 'app/build/outputs/apk/release/app-release-unsigned.apk'), zipFixture(apkFixtureFiles()));
+      if (!options.omitR8) put(cwd, 'app/build/outputs/mapping/release/mapping.txt', 'synthetic mapping');
+      return ok((options.omitR8 ? '' : '> Task :app:minifyReleaseWithR8\n> Task :app:shrinkReleaseRes\n') + 'BUILD SUCCESSFUL');
+    }
+    if (executable.endsWith('zipalign.exe')) {
+      if (!args.includes('-c')) copyFileSync(args.at(-2)!, args.at(-1)!);
+      return ok('Verification successful');
+    }
+    if (args.includes('sign')) {
+      if (options.signFailure) return { status: 1, stdout: Buffer.from(env.UXBUILDER_ANDROID_STORE_PASSWORD!),
+        stderr: Buffer.from(JSON.stringify(env.UXBUILDER_ANDROID_STORE_PASSWORD) + ' ' + env.UXBUILDER_ANDROID_KEY_PASSWORD), error: new Error(env.UXBUILDER_ANDROID_KEY_PASSWORD) };
+      copyFileSync(args.at(-1)!, args[args.indexOf('--out') + 1]!);
+      return ok();
+    }
+    if (args.includes('verify')) return ok(signatureOutput);
+    if (args.includes('badging')) return ok(badging(applicationId));
+    if (args.includes('xmltree')) return ok('E: manifest\n  E: application\n');
+    return delegate(executable, args, cwd, env, timeout, platform);
+  };
+}
+
+describe('P7 Release build and signing', () => {
+  it.each([false, true])('builds, aligns, signs and validates a Release APK (business=%s)', business => {
+    const f = releaseFixture(business), seen: SeenReleaseCall[] = [];
+    const result = buildAndroidOffline({ sdkVersion: '4.87', androidSdk: f.android, javaHome: f.java, workspace: f.workspace,
+      gradleUserHome: f.gradleHome, platform: 'win32', buildType: 'release', business: f.business }, f.registry,
+    releaseRunner(business ? 'example.business' : 'example.release', seen));
+    expect(result).toMatchObject({ passed: true, buildType: 'release', buildKind: business ? 'business' : 'sample', task: ':app:assembleRelease',
+      offline: true, r8Enabled: true, r8Executed: true, resourceShrinkingEnabled: true, validationPassed: true, zipIntegrityVerified: true,
+      zipalignVerified: true, signingVerified: true, signingCertificateSha256: certificate, manifestVerified: true, versionCode: 123, versionName: '1.2.3' });
+    expect(result.apkPath).toBe(join(result.workspace, 'artifacts/app-release.apk'));
+    expect(result.apk).toBe(result.apkPath);
+    expect(result.packagedAbis).toEqual(['arm64-v8a']);
+    expect(result.dexFiles).toEqual(['classes.dex']);
+    const assemble = seen.find(call => call.args.includes(':app:assembleRelease'))!;
+    expect(assemble.args).toContain('--offline');
+    expect(seen.some(call => call.args.includes(':app:assembleDebug'))).toBe(false);
+    const signIndex = seen.findIndex(call => call.args.includes('sign'));
+    expect(seen[signIndex - 1]!.args).toContain('-P');
+    expect(seen[signIndex]!.args).toContain('env:UXBUILDER_ANDROID_STORE_PASSWORD');
+    expect(seen[signIndex]!.args).toContain('env:UXBUILDER_ANDROID_KEY_PASSWORD');
+    for (const call of seen) for (const name of SIGNING_ENV) expect(call.env[name]).toBe(call.args.includes('sign') ? process.env[name] : undefined);
+    expect(seen.flatMap(call => call.args).join(' ')).not.toContain(f.credentials[2]);
+    const script = readFileSync(join(result.project, 'app/build.gradle'), 'utf8');
+    expect(script).toContain('signingConfig null'); expect(script).toContain('debuggable false');
+    for (const password of f.credentials.slice(2)) {
+      expect(script).not.toContain(password);
+      expect(JSON.stringify(result)).not.toContain(password);
+    }
+  });
+  it('rejects missing signing variables and invalid build types before executing any process', () => {
+    const f = fixture(), seen: string[] = [];
+    for (const name of SIGNING_ENV) vi.stubEnv(name, '');
+    expect(() => buildAndroidOffline({ sdkVersion: '4.87', androidSdk: f.android, javaHome: f.java, workspace: f.workspace, buildType: 'release' }, f.registry, runner({}, seen))).toThrow('Release signing requires');
+    expect(seen).toEqual([]); expect(readdirSync(f.workspace)).toEqual([]);
+    const args = ['gradle', 'build', '--sdk-version', '4.87', '--android-sdk', '/android', '--java-home', '/jdk', '--workspace', '/work'];
+    expect(runCli([...args, '--build-type', 'production'], '0.1')).toMatchObject({ exitCode: 1, stderr: expect.stringContaining('Invalid --build-type') });
+    expect(runCli([...args, '--store-password', 'must-not-echo'], '0.1').stderr).not.toContain('must-not-echo');
+    expect(runCli([...args, '--build-type', 'release'], '0.1').stderr).toContain('Release signing requires');
+    expect(runCli(['--help'], '0.1').stdout).toContain('--build-type <debug|release>');
+  });
+  it('validates local keystore paths and rejects empty files', () => {
+    const f = releaseFixture();
+    vi.stubEnv('UXBUILDER_ANDROID_KEYSTORE', 'relative.jks'); expect(() => readSigningEnvironment()).toThrow('absolute');
+    vi.stubEnv('UXBUILDER_ANDROID_KEYSTORE', f.root); expect(() => readSigningEnvironment()).toThrow('local file');
+    vi.stubEnv('UXBUILDER_ANDROID_KEYSTORE', f.keystore); writeFileSync(f.keystore, ''); expect(() => readSigningEnvironment()).toThrow('nonempty');
+  });
+  it.skipIf(process.platform === 'win32')('rejects symlinked signing material', () => {
+    const f = releaseFixture(), link = join(f.root, 'linked.jks'); symlinkSync(f.keystore, link);
+    vi.stubEnv('UXBUILDER_ANDROID_KEYSTORE', link); expect(() => readSigningEnvironment()).toThrow('symbolic link');
+  });
+  it('retains a failed final APK validation report instead of accepting a build-only success', () => {
+    const f = releaseFixture(true), config = join(f.root, 'optimization.json');
+    writeFileSync(config, JSON.stringify({ minify: false, abiFilters: ['x86_64'] }));
+    expect(() => buildAndroidOffline({ sdkVersion: '4.87', androidSdk: f.android, javaHome: f.java, workspace: f.workspace,
+      gradleUserHome: f.gradleHome, platform: 'win32', buildType: 'release', business: f.business, optimizationConfig: config }, f.registry,
+    releaseRunner('example.business'))).toThrow('Packaged ABI mismatch');
+    const workspace = join(f.workspace, readdirSync(f.workspace)[0]!);
+    const report = JSON.parse(readFileSync(join(workspace, 'reports/gradle-build-report.json'), 'utf8'));
+    expect(report).toMatchObject({ passed: false, validationPassed: false, zipIntegrityVerified: true, r8Enabled: false,
+      signingVerified: true, zipalignVerified: true, packagedAbis: ['arm64-v8a'], abiFilters: ['x86_64'] });
+    expect(existsSync(join(workspace, 'reports/apk-validation-report.json'))).toBe(true);
+  });
+  it.each(['build', 'sign', 'r8'])('preserves diagnostics and refuses success when %s fails', stage => {
+    const f = releaseFixture();
+    expect(() => buildAndroidOffline({ sdkVersion: '4.87', androidSdk: f.android, javaHome: f.java, workspace: f.workspace,
+      gradleUserHome: f.gradleHome, platform: 'win32', buildType: 'release' }, f.registry,
+    releaseRunner('example.release', [], { buildFailure: stage === 'build', signFailure: stage === 'sign', omitR8: stage === 'r8' }))).toThrow();
+    const workspace = join(f.workspace, readdirSync(f.workspace)[0]!);
+    const report = JSON.parse(readFileSync(join(workspace, 'reports/gradle-build-report.json'), 'utf8'));
+    expect(report).toMatchObject({ passed: false, buildType: 'release', task: ':app:assembleRelease', validationPassed: false, signingVerified: false });
+    const logs = readdirSync(join(workspace, 'reports')).map(path => readFileSync(join(workspace, 'reports', path), 'utf8')).join('\n');
+    for (const password of f.credentials.slice(2)) { expect(logs).not.toContain(password); expect(logs).not.toContain(JSON.stringify(password).slice(1, -1)); }
   });
 });

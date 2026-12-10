@@ -19,7 +19,7 @@ const sampleSources = new Set(['index.kt', 'pages', 'components', 'uni_modules',
 /** Apply the staged application to the same private SDK copy used for UTS modules.
  * The 4.87 sample source tree is entirely generated business code, not the SDK runtime.
  */
-export function assembleBusinessProject(options: { output: string; workspace: string; applicationId?: string; iconRoot?: string; optimization?: OptimizationConfig }, registry: Pick<SdkRegistry, 'verify'> = new SdkRegistry()) {
+export function assembleBusinessProject(options: { output: string; workspace: string; applicationId?: string; iconRoot?: string; optimization?: OptimizationConfig; buildType?: 'debug' | 'release' }, registry: Pick<SdkRegistry, 'verify'> = new SdkRegistry()) {
   if (options.iconRoot !== undefined && options.applicationId === undefined) throw new Error('Icon root requires applicationId');
   if (options.optimization && (!options.applicationId || !options.iconRoot)) throw new Error('Optimization requires application identity and icons');
   const uts = integrateUtsModules(options, registry);
@@ -123,7 +123,7 @@ export function assembleBusinessProject(options: { output: string; workspace: st
       writeFileSync(appManifestPath, appXml);
       writeFileSync(manifestPath, uniXml);
       if (options.iconRoot !== undefined) icons = configureIcons(uts.project, options.iconRoot, asObject(distribute.icons, 'Android icons'));
-      if (options.optimization) optimization = configureOptimization(uts.project, options.optimization, distribute);
+      if (options.optimization) optimization = configureOptimization(uts.project, options.optimization, distribute, options.buildType);
       permissions = result.permissions;
       runtimeConfiguration = { removedModules: pruned.removedModules, retainedRegistrations: registrations.retained };
     }
