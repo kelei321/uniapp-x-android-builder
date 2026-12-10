@@ -309,7 +309,9 @@ export function buildAndroidOffline(options: GradleOptions, registry: SdkVerifie
     let apk = join(project, 'app', 'build', 'outputs', 'apk', buildType, buildType === 'release' ? 'app-release-unsigned.apk' : 'app-debug.apk');
     requireFile(apk, buildType + ' APK');
     if (signing) {
-      if (r8Enabled && (!r8Executed || !existsSync(join(project, 'app/build/outputs/mapping/release/mapping.txt')) || !/:app:shrinkReleaseRes\b/.test(buildLog))) {
+      // AGP's integrated R8 shrinker converts the shrunk resources instead of running shrinkReleaseRes.
+      const resourcesShrunk = /:app:(?:shrinkReleaseRes|convertShrunkResourcesToBinaryRelease)\b/.test(buildLog);
+      if (r8Enabled && (!r8Executed || !existsSync(join(project, 'app/build/outputs/mapping/release/mapping.txt')) || !resourcesShrunk)) {
         throw new Error('Release R8/resource shrinking execution evidence is missing');
       }
       const artifacts = join(workspace, 'artifacts');
