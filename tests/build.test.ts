@@ -129,6 +129,17 @@ describe('configured source-to-APK builds', () => {
     const report = failureReport(f.root); expect(report.failedStage).toBe('gradle');
     expect(JSON.stringify(report)).not.toMatch(/synthetic-(?:store|key)-secret/);
   });
+  it.each([false, true])('redacts string values without corrupting JSON syntax for punctuation passwords (failure=%s)', fail => {
+    const f = release(); vi.stubEnv('UXBUILDER_ANDROID_STORE_PASSWORD', '"');
+    if (fail) f.services.build.mockImplementation(() => { throw Error('signer failed with "'); });
+    if (fail) {
+      expect(() => buildProject(f.file, f.services)).toThrow('[REDACTED]');
+      expect(failureReport(f.root)).toMatchObject({ passed: false, failedStage: 'gradle', failure: 'signer failed with [REDACTED]' });
+    } else {
+      const report = buildProject(f.file, f.services);
+      expect(JSON.parse(readFileSync(join(report.workspace, 'reports/build-report.json'), 'utf8'))).toMatchObject({ passed: true, buildType: 'release' });
+    }
+  });
   it.each(['validation', 'mapping', 'identity'])('rejects missing or mismatched Release %s evidence', kind => {
     const f = release(), delegate = f.services.build.getMockImplementation()!;
     f.services.build.mockImplementation(options => {
