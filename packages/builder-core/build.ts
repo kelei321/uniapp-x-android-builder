@@ -88,6 +88,10 @@ export function buildProject(configFile: string, services: BuildServices = {}): 
   const reportPath = join(reports, 'build-report.json');
   const report: BuildReport = { passed: false, buildKind: 'business', buildType: config.buildType, workspace,
     applicationId: config.applicationId, stages: [], validationPassed: false, businessVerified: false };
+  function saveReport() {
+    const json = JSON.stringify(report, (_key, value: unknown) => typeof value === 'string' ? redact(value) : value, 2);
+    writeFileSync(reportPath, json);
+  }
   let stage = 'preflight';
   function step<T>(name: string, action: () => T): T {
     stage = name;
@@ -159,12 +163,12 @@ export function buildProject(configFile: string, services: BuildServices = {}): 
       if (config.buildType === 'release' && built.r8Enabled) report.mappingPath = collect(join(built.project, 'app/build/outputs/mapping/release/mapping.txt'), 'mapping.txt');
     });
     report.passed = true;
-    writeFileSync(reportPath, redact(JSON.stringify(report, null, 2)));
+    saveReport();
     return report;
   } catch (error) {
     report.failedStage = stage;
     report.failure = redact(error instanceof Error ? error.message : String(error));
-    writeFileSync(reportPath, redact(JSON.stringify(report, null, 2)));
+    saveReport();
     throw new Error(report.failure + '; pipeline report: ' + reportPath);
   }
 }
