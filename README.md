@@ -182,3 +182,47 @@ Release 在隔离 SDK 副本运行 `:app:assembleRelease --offline`，默认开�
 `gradle-build-report.json` 区分 `buildType`、`buildKind`、构建成功及 `validationPassed`，记录版本、最终 `apkPath`（同时保留原 `apk` 字段）、字节数、SHA256、证书指纹、各项验证、ABI/SO/DEX、R8 配置及执行证据。Release 另保存 `apk-validation-report.json` 和工具诊断日志。Debug 默认维持既有构建检查，深度验证项保留为未验证，不能当作正式交付。
 
 正式签名环境缺失时，只能完成自动化测试和不需要私钥的本地验证；不能宣称已产出正式签名 Release。构建和 APK 检查也不代表真机业务通过。P8 再执行真机安装、覆盖升级、应用内更新和完整业务验收。
+
+## P9 从项目源码一键构建
+
+Windows HBuilderX 4.87 日常打包使用本地 JSONC 配置，不再手动填写上次 AppResource 输出目录。不要并行操作同一个 HBuilderX 实例：
+
+```powershell
+node dist/cli/index.js build --config 'D:\local-config\warehouse.jsonc'
+```
+
+配置中的路径支持绝对路径，也支持相对于配置文件的路径；不展开环境变量。工作区父目录须已存在，并与业务项目、HBuilderX、SDK、JDK 和 Gradle 缓存分离。
+
+```json
+{
+  "project": "D:/Project/warehouse",
+  "hbuilderx": "D:/HBuilderX",
+  "sdkVersion": "4.87",
+  "androidSdk": "D:/Android/Sdk",
+  "javaHome": "D:/Java/jdk-17",
+  "gradleUserHome": "D:/GradleHome",
+  "workspace": "D:/builder-workspaces",
+  "applicationId": "example.warehouse",
+  "buildType": "release",
+  "optimizationConfig": "./warehouse-optimization.json",
+  "signing": {
+    "keystore": "D:/keys/release.keystore",
+    "keyAlias": "release"
+  }
+}
+```
+
+`buildType` 省略时为 `debug`；`gradleUserHome` 省略时沿用 `GRADLE_USER_HOME` 或用户主目录的 `.gradle`。`optimizationConfig` 可省略。仅允许列出的字段；不接受旧编译目录、密码或自定义命令。项目配置可能包含私有路径和插件信息，应保留在本地。
+
+Release 密码仍通过 P7 的本地安全输入方式设置 `UXBUILDER_ANDROID_STORE_PASSWORD`、`UXBUILDER_ANDROID_KEY_PASSWORD`，结束后清除。配置中的 `signing` 仅提供 keystore 和 alias；省略它时沿用四个 P7 签名环境变量。配置不会改写进程的签名变量；HBuilderX 和 Gradle 子进程均不接收这些签名环境变量，只有 apksigner 接收签名所需密码。
+
+每次构建创建独立 `p9-*` 会话：
+
+1. 检查项目、HBuilderX 文件布局、优化/签名配置，校验已注册 SDK，并检查 Android/JDK 文件、Gradle distribution 和 Maven 缓存目录。
+2. 复用 P3，从当前源码创建隔离副本并编译；P4～P7 仅消费本次编译的 Android 输出和同一副本的图标。
+3. 在另一个隔离子工作区装配业务和 UTS，运行离线 Gradle、Release R8、签名及最终 APK 深度验证。
+4. 将最终 APK、编译/Gradle/业务报告、Release APK 校验报告及启用 R8 时的 Release `mapping.txt` 收集到本次会话的 `artifacts`。
+
+`reports/build-report.json` 记录阶段结果、失败阶段、诊断报告位置和交付产物路径。配置格式或工作区安全检查失败时，CLI 直接报错；会话创建后的失败保留本次报告和底层日志，不复用旧输出、不回退到 Debug。预检只证明缓存目录和工具文件存在；实际插件所需的完整 Maven 依赖仍由编译后的 `--offline` Gradle 检查，缺项见 Gradle 日志，不自动下载。JDK/Gradle/HBuilderX 版本仍由原执行器的实际命令验证。
+
+APK 收集只是原字节复制，不重新签名。`mapping.txt` 需与对应 APK 一起保管，用于混淆后崩溃定位；日志、报告、mapping 和 APK 均保留在本地，不上传仓库或 CI。Debug 报告不宣称 APK 深度验证通过，新构建也不继承 P8 旧包的业务验收结果。应用内更新继续按用户要求跳过。

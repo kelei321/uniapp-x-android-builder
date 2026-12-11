@@ -1,10 +1,13 @@
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, existsSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
+import { spawnSync } from 'node:child_process';
 import { basename, join } from 'node:path';
 import { inspectProject } from '../packages/builder-core/project.js';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { compileProject, decodeCli, inspectAndroidOutput, verifyCompileLog } from '../packages/builder-core/compiler.js';
 import type { Runner } from '../packages/builder-core/compiler.js';
+
+vi.mock('node:child_process', () => ({ spawnSync: vi.fn() }));
 
 const roots: string[] = [];
 const identity = { appId: '__UNI__TEST', versionName: '1.2.3', versionCode: 123 };
@@ -47,8 +50,21 @@ function runner(overrides: Partial<Record<string, string>> = {}): Runner {
     return { status: 0, stdout: Buffer.from(text), stderr: Buffer.alloc(0) };
   };
 }
-afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }); });
+afterEach(() => { vi.unstubAllEnvs(); vi.unstubAllGlobals(); vi.clearAllMocks(); for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }); });
 describe('P3 compiler', () => {
+  it('does not pass signing environment variables to the real HBuilderX process adapter', () => {
+    const options = fixture(), delegate = runner();
+    const keys = ['KEYSTORE', 'KEY_ALIAS', 'STORE_PASSWORD', 'KEY_PASSWORD'].map(name => 'UXBUILDER_ANDROID_' + name);
+    for (const key of keys) vi.stubEnv(key, 'synthetic-signing-value');
+    vi.stubGlobal('process', { ...process, platform: 'win32' });
+    vi.mocked(spawnSync).mockImplementation((cli, args, options) => {
+      for (const key of keys) expect(options?.env?.[key]).toBeUndefined();
+      const result = delegate(String(cli), args as string[], 30_000);
+      return { ...result, pid: 1, signal: null, output: [null, result.stdout, result.stderr] };
+    });
+    expect(compileProject(options).passed).toBe(true);
+    expect(spawnSync).toHaveBeenCalledTimes(4);
+  });
   it('decodes GBK import marker and UTF-8', () => {
     expect(decodeCli(Buffer.from('cfeec4bfb5bcc8ebb3c9b9a6', 'hex'))).toBe('项目导入成功');
     expect(decodeCli(Buffer.from(success))).toBe(success);

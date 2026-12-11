@@ -4,6 +4,7 @@ import { copyFileSync, constants, existsSync, lstatSync, mkdirSync, mkdtempSync,
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { inspectProject } from './project.js';
 import { asObject, readObject } from './jsonc.js';
+import { withoutSigningEnvironment } from './signing.js';
 
 const expectedVersion = '4.87.2025121004';
 const compilerVersion = '4.87';
@@ -107,7 +108,7 @@ export function verifyCompileLog(text: string): void {
 }
 
 const runProcess: Runner = (cli, args, timeout) => spawnSync(cli, args, {
-  cwd: dirname(cli), shell: false, windowsHide: true, timeout, maxBuffer: 16 * 1024 * 1024, encoding: 'buffer',
+  cwd: dirname(cli), env: withoutSigningEnvironment(process.env), shell: false, windowsHide: true, timeout, maxBuffer: 16 * 1024 * 1024, encoding: 'buffer',
 });
 
 export function compileProject(options: { project: string; hbuilderx: string; workspace: string }, runner: Runner = runProcess) {
