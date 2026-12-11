@@ -24,6 +24,7 @@ type GradleOptions = {
   business?: { output: string; applicationId: string; iconRoot: string };
   optimizationConfig?: string;
   buildType?: 'debug' | 'release';
+  signing?: { keystore: string; keyAlias: string };
 };
 
 function within(parent: string, child: string): boolean {
@@ -155,18 +156,8 @@ const defaultRunner: GradleRunner = (executable, args, cwd, env, timeout, platfo
   });
 };
 
-export function buildAndroidOffline(options: GradleOptions, registry: SdkVerifier = new SdkRegistry(), runner: GradleRunner = defaultRunner) {
-  const buildType = options.buildType ?? 'debug';
-  if (buildType !== 'debug' && buildType !== 'release') throw new Error('Invalid build type; expected debug or release');
-  const redact = signingRedactor();
-  const signing = buildType === 'release' ? readSigningEnvironment() : undefined;
-  const task = buildType === 'release' ? ':app:assembleRelease' : ':app:assembleDebug';
-  const buildKind = options.business ? 'business' : 'sample';
-  if (options.optimizationConfig && !options.business) throw new Error('Optimization config requires a business build');
-  const optimization = options.optimizationConfig ? readOptimizationConfig(options.optimizationConfig) : undefined;
-  if (options.business && (!isAbsolute(options.business.output) || !isAbsolute(options.business.iconRoot) || !options.business.applicationId.trim())) {
-    throw new Error('Business build requires absolute output and icon root paths and an applicationId');
-  }
+/** Shared file/cache preflight; does not execute Gradle, resolve dependencies or download anything. */
+export function preflightAndroidBuild(options: Pick<GradleOptions, 'sdkVersion' | 'androidSdk' | 'javaHome' | 'workspace' | 'gradleUserHome' | 'platform'>, registry: SdkVerifier = new SdkRegistry()) {
   const platform = options.platform ?? process.platform;
   const windows = platform === 'win32';
   if (![options.androidSdk, options.javaHome, options.workspace, options.gradleUserHome ?? process.env.GRADLE_USER_HOME ?? join(homedir(), '.gradle')].every(isAbsolute)) {
@@ -200,6 +191,22 @@ export function buildAndroidOffline(options: GradleOptions, registry: SdkVerifie
   requireDirectory(dependencyCache, 'Gradle offline dependency cache');
   const gradle = findGradle(gradleUserHome, sdk.toolchain.gradle, platform);
   const forbidden = [sdkRoot, androidSdk, javaHome, gradleUserHome, gradle.home];
+  return { sdk, sdkRoot, androidSdk, javaHome, java, gradleUserHome, gradle, forbidden, platform };
+}
+
+export function buildAndroidOffline(options: GradleOptions, registry: SdkVerifier = new SdkRegistry(), runner: GradleRunner = defaultRunner) {
+  const buildType = options.buildType ?? 'debug';
+  if (buildType !== 'debug' && buildType !== 'release') throw new Error('Invalid build type; expected debug or release');
+  const redact = signingRedactor();
+  const signing = buildType === 'release' ? readSigningEnvironment(process.env, options.signing) : undefined;
+  const task = buildType === 'release' ? ':app:assembleRelease' : ':app:assembleDebug';
+  const buildKind = options.business ? 'business' : 'sample';
+  if (options.optimizationConfig && !options.business) throw new Error('Optimization config requires a business build');
+  const optimization = options.optimizationConfig ? readOptimizationConfig(options.optimizationConfig) : undefined;
+  if (options.business && (!isAbsolute(options.business.output) || !isAbsolute(options.business.iconRoot) || !options.business.applicationId.trim())) {
+    throw new Error('Business build requires absolute output and icon root paths and an applicationId');
+  }
+  const { sdk, sdkRoot, androidSdk, javaHome, java, gradleUserHome, gradle, forbidden, platform } = preflightAndroidBuild(options, registry);
   const businessInputs = options.business ? {
     output: requireDirectory(options.business.output, 'business Android output'),
     iconRoot: requireDirectory(options.business.iconRoot, 'business icon root'),

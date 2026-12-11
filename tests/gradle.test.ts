@@ -3,7 +3,7 @@ import { crc32, deflateSync } from 'node:zlib';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { buildAndroidOffline, createWindowsBatchInvocation } from '../packages/builder-core/gradle.js';
+import { buildAndroidOffline, createWindowsBatchInvocation, preflightAndroidBuild } from '../packages/builder-core/gradle.js';
 import type { GradleRunner } from '../packages/builder-core/gradle.js';
 import type { SdkRegistry } from '../packages/builder-core/sdk/registry.js';
 import { runCli } from '../packages/cli/commands.js';
@@ -70,6 +70,17 @@ function runner(options: { java?: string; gradle?: string; build?: string; creat
 afterEach(() => { vi.unstubAllEnvs(); for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }); });
 
 describe('Android Gradle offline adapter', () => {
+  it('shares SDK/tool/cache preflight without creating a build workspace or running a process', () => {
+    const f = fixture();
+    const result = preflightAndroidBuild({ sdkVersion: '4.87', androidSdk: f.android, javaHome: f.java,
+      workspace: f.workspace, gradleUserHome: f.gradleHome, platform: 'win32' }, f.registry);
+    expect(result.sdk.verified).toBe(true);
+    expect(result.gradle.executable).toContain('gradle.bat');
+    expect(readdirSync(f.workspace)).toEqual([]);
+    rmSync(join(f.gradleHome, 'wrapper'), { recursive: true });
+    expect(() => preflightAndroidBuild({ sdkVersion: '4.87', androidSdk: f.android, javaHome: f.java,
+      workspace: f.workspace, gradleUserHome: f.gradleHome, platform: 'win32' }, f.registry)).toThrow('GRADLE_DISTRIBUTION_NOT_CACHED');
+  });
   it('preserves Windows cmd.exe quoting for Gradle batch paths and offline arguments', () => {
     const gradle = String.raw`C:\Users\kelei\.gradle\wrapper\dists\gradle-8.14.3-bin\hash\gradle-8.14.3\bin\gradle.bat`;
     const cwd = String.raw`D:\Project\workspace with spaces`;
@@ -304,6 +315,20 @@ function releaseRunner(applicationId: string, seen: SeenReleaseCall[] = [], opti
 }
 
 describe('P7 Release build and signing', () => {
+  it('uses profile-provided signing identity while passwords remain in the environment', () => {
+    const f = releaseFixture(), seen: SeenReleaseCall[] = [];
+    vi.stubEnv('UXBUILDER_ANDROID_KEYSTORE', undefined); vi.stubEnv('UXBUILDER_ANDROID_KEY_ALIAS', undefined);
+    const result = buildAndroidOffline({ sdkVersion: '4.87', androidSdk: f.android, javaHome: f.java, workspace: f.workspace,
+      gradleUserHome: f.gradleHome, platform: 'win32', buildType: 'release', signing: { keystore: f.keystore, keyAlias: 'profile-alias' } }, f.registry,
+    releaseRunner('example.release', seen));
+    expect(result.validationPassed).toBe(true);
+    const sign = seen.find(call => call.args.includes('sign'))!;
+    expect(sign.args[sign.args.indexOf('--ks') + 1]).toBe(f.keystore);
+    expect(sign.args[sign.args.indexOf('--ks-key-alias') + 1]).toBe('profile-alias');
+    expect(sign.env.UXBUILDER_ANDROID_STORE_PASSWORD).toBe(f.credentials[2]);
+    expect(process.env.UXBUILDER_ANDROID_KEYSTORE).toBeUndefined();
+    expect(process.env.UXBUILDER_ANDROID_KEY_ALIAS).toBeUndefined();
+  });
   it.each(['convertShrunkResourcesToBinaryRelease', 'optimizeReleaseResources'] as const)('requires real shrinking evidence rather than generic optimization: %s', resourceTask => {
     const f = releaseFixture();
     const build = () => buildAndroidOffline({ sdkVersion: '4.87', androidSdk: f.android, javaHome: f.java, workspace: f.workspace,

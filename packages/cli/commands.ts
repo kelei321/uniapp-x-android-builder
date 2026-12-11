@@ -3,6 +3,7 @@ import { buildAndroidOffline } from '../builder-core/gradle.js';
 import { SdkRegistry } from '../builder-core/sdk/registry.js';
 import { inspectProject } from '../builder-core/project.js';
 import { diagnoseEnvironment } from '../builder-core/doctor.js';
+import { buildProject } from '../builder-core/build.js';
 
 export interface CliResult {
   exitCode: number;
@@ -10,7 +11,7 @@ export interface CliResult {
   stderr: string;
 }
 
-const HELP = 'Usage: uxbuilder [--help | --version | inspect --project <path> | doctor [--hbuilderx <path>] | sdk <import|list|inspect|verify> | compile --project <path> --hbuilderx <path> --workspace <path> | gradle build --sdk-version <version> --android-sdk <path> --java-home <path> --workspace <path> [--build-type <debug|release>] [--business-output <path> --application-id <id> --icon-root <path> [--optimization-config <path>]]]\n\nOptions:\n  -h, --help      Show help\n  -v, --version   Show version\n  --build-type   Default: debug; release requires local signing environment\n';
+const HELP = 'Usage: uxbuilder [--help | --version | build --config <path> | inspect --project <path> | doctor [--hbuilderx <path>] | sdk <import|list|inspect|verify> | compile --project <path> --hbuilderx <path> --workspace <path> | gradle build --sdk-version <version> --android-sdk <path> --java-home <path> --workspace <path> [--build-type <debug|release>] [--business-output <path> --application-id <id> --icon-root <path> [--optimization-config <path>]]]\n\nOptions:\n  -h, --help      Show help\n  -v, --version   Show version\n  --config       Local JSONC profile for a fresh source-to-APK build\n  --build-type   Default: debug; release requires local signing environment\n';
 
 export function runCli(args: readonly string[], version: string): CliResult {
   if (args.length === 0 || (args.length === 1 && (args[0] === '--help' || args[0] === '-h'))) {
@@ -20,6 +21,10 @@ export function runCli(args: readonly string[], version: string): CliResult {
     return { exitCode: 0, stdout: `${version}\n`, stderr: '' };
   }
   try {
+    if (args[0] === 'build' && args.length > 1) {
+      if (args.length !== 3 || args[1] !== '--config' || !args[2]?.trim() || args[2].startsWith('--')) throw new Error('Usage: build --config <path>');
+      return { exitCode: 0, stdout: JSON.stringify(buildProject(args[2]), null, 2) + '\n', stderr: '' };
+    }
     if (args[0] === 'gradle' && args[1] === 'build') {
       const values = new Map<string, string>();
       const allowed = new Set(['--sdk-version', '--android-sdk', '--java-home', '--workspace', '--gradle-user-home', '--business-output', '--application-id', '--icon-root', '--optimization-config', '--build-type']);

@@ -4,7 +4,8 @@ import { isAbsolute } from 'node:path';
 export const SIGNING_ENV = ['UXBUILDER_ANDROID_KEYSTORE', 'UXBUILDER_ANDROID_KEY_ALIAS',
   'UXBUILDER_ANDROID_STORE_PASSWORD', 'UXBUILDER_ANDROID_KEY_PASSWORD'] as const;
 
-export function readSigningEnvironment(env: NodeJS.ProcessEnv = process.env) {
+export function readSigningEnvironment(env: NodeJS.ProcessEnv = process.env, identity?: { keystore: string; keyAlias: string }) {
+  if (identity) env = { ...env, UXBUILDER_ANDROID_KEYSTORE: identity.keystore, UXBUILDER_ANDROID_KEY_ALIAS: identity.keyAlias };
   const missing = SIGNING_ENV.filter(name => !env[name]);
   if (missing.length) throw new Error('Release signing requires environment variables: ' + missing.join(', '));
   const keystore = env.UXBUILDER_ANDROID_KEYSTORE!;

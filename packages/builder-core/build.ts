@@ -1,0 +1,170 @@
+import { constants, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, realpathSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { compileProject } from './compiler.js';
+import { buildAndroidOffline, preflightAndroidBuild } from './gradle.js';
+import { findAndroidTools } from './apk-validation.js';
+import { asObject, readObject } from './jsonc.js';
+import { readOptimizationConfig } from './optimization.js';
+import { inspectProject } from './project.js';
+import { SdkRegistry } from './sdk/registry.js';
+import { readSigningEnvironment, signingRedactor } from './signing.js';
+
+export type BuildConfig = {
+  project: string; hbuilderx: string; androidSdk: string; javaHome: string; workspace: string;
+  sdkVersion: string; applicationId: string; buildType: 'debug' | 'release';
+  gradleUserHome?: string; optimizationConfig?: string; signing?: { keystore: string; keyAlias: string };
+};
+
+/** Paths in a local JSONC profile are relative to the profile, never to a previous build. */
+export function readBuildConfig(file: string): BuildConfig {
+  const path = resolve(file);
+  const stat = lstatSync(path);
+  if (!stat.isFile() || stat.isSymbolicLink() || !stat.size || stat.size > 1024 * 1024) throw new Error('Build config must be a nonempty local file of at most 1 MiB');
+  let raw;
+  try { raw = readObject(path); }
+  catch { throw new Error('Invalid build config JSONC object'); }
+  const fields = ['project', 'hbuilderx', 'androidSdk', 'javaHome', 'workspace', 'sdkVersion', 'applicationId', 'buildType', 'gradleUserHome', 'optimizationConfig', 'signing'];
+  for (const key of Object.keys(raw)) if (!fields.includes(key)) throw new Error('Unsupported build config field: ' + key);
+  function string(value: unknown, label: string): string {
+    if (typeof value !== 'string' || !value.trim() || /[\x00-\x1f]/.test(value)) throw new Error('Invalid build config ' + label);
+    return value;
+  }
+  const localPath = (value: unknown, label: string) => resolve(dirname(path), string(value, label));
+  const buildType = raw.buildType ?? 'debug';
+  if (buildType !== 'debug' && buildType !== 'release') throw new Error('Invalid build config buildType; expected debug or release');
+  if (raw.sdkVersion !== '4.87') throw new Error('Build config sdkVersion must be 4.87');
+  const applicationId = string(raw.applicationId, 'applicationId');
+  if (!/^[A-Za-z][\w]*(?:\.[A-Za-z][\w]*)+$/.test(applicationId)) throw new Error('Invalid build config applicationId');
+  let signing: BuildConfig['signing'];
+  if (raw.signing !== undefined) {
+    const value = asObject(raw.signing, 'signing');
+    for (const key of Object.keys(value)) if (!['keystore', 'keyAlias'].includes(key)) throw new Error('Unsupported signing config field: ' + key);
+    signing = { keystore: localPath(value.keystore, 'signing.keystore'), keyAlias: string(value.keyAlias, 'signing.keyAlias') };
+  }
+  return {
+    project: localPath(raw.project, 'project'), hbuilderx: localPath(raw.hbuilderx, 'hbuilderx'),
+    androidSdk: localPath(raw.androidSdk, 'androidSdk'), javaHome: localPath(raw.javaHome, 'javaHome'),
+    workspace: localPath(raw.workspace, 'workspace'), sdkVersion: raw.sdkVersion, applicationId, buildType,
+    ...(raw.gradleUserHome !== undefined ? { gradleUserHome: localPath(raw.gradleUserHome, 'gradleUserHome') } : {}),
+    ...(raw.optimizationConfig !== undefined ? { optimizationConfig: localPath(raw.optimizationConfig, 'optimizationConfig') } : {}),
+    ...(signing ? { signing } : {}),
+  };
+}
+
+function within(parent: string, child: string): boolean {
+  const rel = relative(parent, child);
+  return rel === '' || (!isAbsolute(rel) && rel !== '..' && !rel.startsWith('..' + sep));
+}
+
+type BuildReport = {
+  passed: boolean; buildKind: 'business'; buildType: 'debug' | 'release'; workspace: string;
+  stages: { name: string; passed: boolean; durationMs: number }[];
+  applicationId: string; versionCode?: number; versionName?: string;
+  compileReport?: string; gradleReport?: string; businessAssemblyReport?: string; apkValidationReport?: string;
+  apkPath?: string; apkSize?: number; apkSha256?: string; mappingPath?: string;
+  validationPassed: boolean; businessVerified: false; failedStage?: string; failure?: string;
+};
+
+type BuildServices = Partial<{ compile: typeof compileProject; build: typeof buildAndroidOffline; preflight: typeof preflightAndroidBuild }>;
+
+export function buildProject(configFile: string, services: BuildServices = {}): BuildReport {
+  const config = readBuildConfig(configFile);
+  const registry = new SdkRegistry();
+  const redact = signingRedactor();
+  // Check the destination before creating anything, including aliases through existing parents.
+  const root = join(realpathSync(dirname(config.workspace)), basename(config.workspace));
+  if (existsSync(root) && (!lstatSync(root).isDirectory() || lstatSync(root).isSymbolicLink())) throw new Error('Unsafe build workspace');
+  const forbidden = [config.project, config.hbuilderx, config.androidSdk, config.javaHome, registry.root,
+    config.gradleUserHome ?? process.env.GRADLE_USER_HOME ?? join(homedir(), '.gradle')];
+  for (const path of forbidden) {
+    const actual = existsSync(path) ? realpathSync(path) : resolve(path);
+    if (within(actual, root) || within(root, actual)) throw new Error('Build workspace must be separate from project, SDK and toolchain');
+  }
+  mkdirSync(root, { recursive: true });
+  const workspace = mkdtempSync(join(root, 'p9-'));
+  const reports = join(workspace, 'reports'), artifacts = join(workspace, 'artifacts');
+  mkdirSync(reports); mkdirSync(artifacts);
+  const reportPath = join(reports, 'build-report.json');
+  const report: BuildReport = { passed: false, buildKind: 'business', buildType: config.buildType, workspace,
+    applicationId: config.applicationId, stages: [], validationPassed: false, businessVerified: false };
+  let stage = 'preflight';
+  function step<T>(name: string, action: () => T): T {
+    stage = name;
+    const start = Date.now();
+    try {
+      const result = action();
+      report.stages.push({ name, passed: true, durationMs: Date.now() - start });
+      return result;
+    } catch (error) {
+      report.stages.push({ name, passed: false, durationMs: Date.now() - start });
+      throw error;
+    }
+  }
+  function collect(source: string, name: string): string {
+    const stat = lstatSync(source);
+    if (!stat.isFile() || stat.isSymbolicLink() || !stat.size) throw new Error('Missing delivery artifact: ' + name);
+    const target = join(artifacts, name);
+    copyFileSync(source, target, constants.COPYFILE_EXCL);
+    return target;
+  }
+  try {
+    step('preflight', () => {
+      inspectProject(config.project);
+      for (const name of ['cli.exe', 'HBuilderX.exe', 'plugins']) {
+        const stat = lstatSync(join(config.hbuilderx, name));
+        if (stat.isSymbolicLink() || (name === 'plugins' ? !stat.isDirectory() : !stat.isFile() || !stat.size)) throw new Error('Invalid HBuilderX installation');
+      }
+      if (config.optimizationConfig) readOptimizationConfig(config.optimizationConfig);
+      if (config.buildType === 'release') {
+        const signing = readSigningEnvironment(process.env, config.signing);
+        if ([root, registry.root].some(path => within(path, signing.keystore))) throw new Error('Signing keystore must be outside workspaces and SDK');
+        const tools = findAndroidTools(config.androidSdk);
+        if (!tools.aapt2 || !tools.zipalign || !tools.apksignerJar) throw new Error('Release requires installed aapt2, zipalign and apksigner.jar');
+      }
+      (services.preflight ?? preflightAndroidBuild)(config, registry);
+    });
+    const compileRoot = join(workspace, 'compile');
+    mkdirSync(compileRoot);
+    const compiled = step('compile', () => {
+      const result = (services.compile ?? compileProject)({ project: config.project, hbuilderx: config.hbuilderx, workspace: compileRoot });
+      const copy = resolve(result.output, '../../..');
+      if (!result.passed || !within(compileRoot, result.workspace) || !within(result.workspace, copy) ||
+          result.output !== join(copy, 'unpackage/resources/app-android')) throw new Error('Compiler did not return this run\'s isolated Android output');
+      return result;
+    });
+    report.compileReport = join(compiled.workspace, 'reports/acceptance-report.json');
+    const iconRoot = resolve(compiled.output, '../../..');
+    report.versionCode = compiled.artifacts.versionCode; report.versionName = compiled.artifacts.versionName;
+    const gradleRoot = join(workspace, 'gradle');
+    mkdirSync(gradleRoot);
+    const built = step('gradle', () => (services.build ?? buildAndroidOffline)({
+      sdkVersion: config.sdkVersion, androidSdk: config.androidSdk, javaHome: config.javaHome, workspace: gradleRoot,
+      gradleUserHome: config.gradleUserHome, buildType: config.buildType, optimizationConfig: config.optimizationConfig, signing: config.signing,
+      business: { output: compiled.output, applicationId: config.applicationId, iconRoot },
+    }, registry));
+    report.gradleReport = join(built.workspace, 'reports/gradle-build-report.json');
+    step('artifacts', () => {
+      if (!built.passed || built.buildKind !== 'business' || built.buildType !== config.buildType || built.applicationId !== config.applicationId ||
+          built.versionCode !== report.versionCode || built.versionName !== report.versionName || !within(gradleRoot, built.workspace) ||
+          !within(built.workspace, built.project) || !within(built.workspace, built.apkPath) || (config.buildType === 'release' && !built.validationPassed)) {
+        throw new Error('Build identity, workspace or Release validation mismatch');
+      }
+      report.apkPath = collect(built.apkPath, 'app-' + config.buildType + '.apk');
+      report.apkSize = built.apkSize; report.apkSha256 = built.apkSha256; report.validationPassed = built.validationPassed;
+      report.compileReport = collect(report.compileReport!, 'compile-report.json');
+      report.gradleReport = collect(report.gradleReport!, 'gradle-build-report.json');
+      report.businessAssemblyReport = collect(built.businessAssemblyReport!, 'business-report.json');
+      if (config.buildType === 'release') report.apkValidationReport = collect(join(built.workspace, 'reports/apk-validation-report.json'), 'apk-validation-report.json');
+      if (config.buildType === 'release' && built.r8Enabled) report.mappingPath = collect(join(built.project, 'app/build/outputs/mapping/release/mapping.txt'), 'mapping.txt');
+    });
+    report.passed = true;
+    writeFileSync(reportPath, redact(JSON.stringify(report, null, 2)));
+    return report;
+  } catch (error) {
+    report.failedStage = stage;
+    report.failure = redact(error instanceof Error ? error.message : String(error));
+    writeFileSync(reportPath, redact(JSON.stringify(report, null, 2)));
+    throw new Error(report.failure + '; pipeline report: ' + reportPath);
+  }
+}
