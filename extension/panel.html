@@ -37,6 +37,17 @@ dd { margin:0; overflow-wrap:anywhere; font-family:Consolas,"Microsoft YaHei UI"
 #deviceStatus.error { color:var(--danger) }
 #deviceStatus.success { color:var(--green) }
 section { border-top:1px solid var(--line); padding-top:16px }
+#archive { margin-top:16px }
+#archive .row { justify-content:space-between }
+#archive .links { flex-wrap:wrap; gap:4px 12px }
+#archive .actions { margin:8px 0 }
+#archive label { font-weight:400; color:var(--muted) }
+#archive table { width:100%; table-layout:fixed; border-collapse:collapse; font-size:13px; margin-bottom:8px }
+#archive th,#archive td { text-align:right; overflow-wrap:anywhere; padding:6px 0; border-bottom:1px solid var(--line); font-variant-numeric:tabular-nums }
+#archive th:first-child { text-align:left; width:26%; color:var(--muted); font-weight:400 }
+#notice { color:var(--muted); overflow-wrap:anywhere }
+#notice.error,#remove { color:var(--danger) }
+#confirm { background:var(--tint); padding:12px; margin-top:8px; border-radius:6px }
 #elapsed { color:var(--muted); margin-left:auto; font:13px Consolas,monospace }
 #status { padding:10px 12px; background:var(--tint); color:var(--green); margin-top:10px; border-radius:6px; overflow-wrap:anywhere }
 #status.error { color:var(--danger); background:var(--surface); border-left:3px solid var(--danger); white-space:pre-wrap }
@@ -87,6 +98,21 @@ li small { display:block; color:var(--muted); font-size:12px; padding-left:19px 
 <ol id="events"></ol>
 <div class="links"><button id="logs" hidden>查看日志目录</button><button id="output" hidden>打开输出目录</button></div>
 </section>
+<section id="archive" hidden>
+<div class="row"><h2>构建历史</h2><button id="load">查看历史</button></div>
+<div id="records" hidden>
+<label for="session">当前记录</label><select id="session"></select>
+<label for="baseline">对比基准</label><select id="baseline"></select>
+<table aria-label="版本对比"><thead><tr><th>指标</th><th>当前</th><th id="prev">基准</th></tr></thead><tbody id="metrics"></tbody></table>
+<div class="links"><button id="apk">定位 APK</button><button id="report">构建报告</button><button id="compileLogs">编译日志</button><button id="gradleLogs">Gradle 日志</button></div>
+<div class="actions"><button id="historyDevices">重新安装…</button><button id="preview">清理临时文件…</button></div>
+</div>
+<p role="status" id="notice"></p>
+<div id="confirm" hidden>
+<select aria-label="安装设备" id="historyDevice"></select>
+<div class="actions"><button id="installHistory">确认安装</button><button id="remove">确认清理</button><button id="cancel">取消</button></div>
+</div>
+</section>
 <script>
 (() => {
 const $ = id => document.getElementById(id)
@@ -135,6 +161,8 @@ function status(text, error=false) {
 }
 function busy(value) {
   for (const id of ['profiles','refresh','check','mode','start','scan','rebuild']) $(id).disabled = value
+  for (const id of ['load','session','baseline','apk','report','compileLogs','gradleLogs','historyDevices',
+    'preview','historyDevice','installHistory','remove','cancel']) $(id).disabled = value
   if (value) $('device').disabled = $('install').disabled = true
   else if (info) updateInstall()
   if (!value) $('profiles').disabled = !$('profiles').options.length
@@ -145,6 +173,15 @@ function clearRun() {
   $('logs').hidden = $('output').hidden = true
 }
 function request(kind) {
+  if (['list','describe','build','base'].includes(kind)) {
+    $('archive').hidden = $('records').hidden = $('confirm').hidden = true
+    $('notice').textContent = ''
+    $('load').textContent = '查看历史'
+  }
+  if (!$('confirm').hidden) {
+    $('confirm').hidden = true
+    note('')
+  }
   action = kind
   const deviceAction = ['devices','installBase','installApp'].includes(kind)
   if (!deviceAction) clearRun()
@@ -186,6 +223,7 @@ function mark(state) {
 }
 function receive(msg) {
   clearTimeout(loading)
+  if (inHistory) return historyResult(msg)
   if (msg.stage) {
     mark('')
     const item = document.createElement('li')
@@ -205,6 +243,7 @@ function receive(msg) {
   }
   clearInterval(timer)
   busy(false)
+  if (info && !$('settings').hidden) $('archive').hidden = false
   if (action === 'devices' || action === 'installApp' || action === 'installBase') {
     if (msg.error) {
       if (action === 'devices') showDevices([])
@@ -252,6 +291,7 @@ function receive(msg) {
     showDevices([])
     $('profiles').title = info.project
     $('settings').hidden = false
+    $('archive').hidden = false
     $('app').textContent = info.applicationId
     $('version').textContent = info.version
     $('sdk').textContent = info.sdkVersion + ' · VDOM'
@@ -287,6 +327,103 @@ function receive(msg) {
   else info.hasBase = true
   request('devices')
 }
+let entries = [], inHistory = false, bytes
+const mib = n => (n / 1048576).toFixed(2) + ' MiB'
+const kind = e => e.base ? '基座' : e.buildType === 'release' ? 'Release' : 'Debug'
+function note(text, error=false) {
+  $('notice').className = error ? 'error' : ''
+  $('notice').textContent = text
+}
+function sendHistory(op) {
+  action = op
+  inHistory = true
+  busy(true)
+  $('confirm').hidden = true
+  note(op === 'installHistory' ? '正在校验并安装 APK…' : op === 'clean' ? '正在清理…' : '正在读取…')
+  bridge.postMessage({action:op, name:$('profiles').value, project:info.project, applicationId:info.applicationId,
+    buildType:info.buildType, id:$('session').value, serial:$('historyDevice').value, bytes})
+}
+function showComparison() {
+  $('confirm').hidden = true
+  const e = entries[$('session').selectedIndex]
+  for (const opt of $('baseline').options) opt.disabled = opt.value === e.id
+  if ($('baseline').value === e.id) $('baseline').value = ''
+  const b = entries.find(row => row.id === $('baseline').value)
+  $('metrics').textContent = ''
+  $('prev').hidden = !b
+  function row(title, format) {
+    const tr = document.createElement('tr')
+    for (const value of [title,format(e),...(b ? [format(b)] : [])]) {
+      const cell = document.createElement(tr.children.length ? 'td' : 'th')
+      cell.textContent = value
+      tr.appendChild(cell)
+    }
+    $('metrics').appendChild(tr)
+  }
+  row('编号',x=>x.id)
+  row('版本',x=>x.version || '—')
+  row('版本号',x=>x.code ?? '—')
+  row('结果',x=>!x.passed ? '失败 · '+x.failedStage : !x.apkPath ? '产物缺失' : x.validated ? '校验通过' : '构建成功')
+  row('大小',x=>x.size ? mib(x.size) : '—')
+  row('耗时',x=>(x.durationMs/1000).toFixed(1)+' 秒')
+  $('apk').hidden = !e.apkPath
+  $('compileLogs').hidden = !e.compileLogs
+  $('gradleLogs').hidden = !e.gradleLogs
+  $('historyDevices').hidden = !e.apkPath || !e.checksum
+  note('')
+}
+function historyResult(msg) {
+  inHistory = false
+  busy(false)
+  if (msg.error) return note(msg.error,true)
+  const r = msg.result
+  if (action === 'history') {
+    entries = r.entries
+    $('records').hidden = !entries.length
+    $('load').textContent = '刷新历史'
+    if (!entries.length) return note('当前工作区暂无此包名的构建记录。')
+    $('session').textContent = $('baseline').textContent = ''
+    $('baseline').add(new Option('不对比',''))
+    for (const e of entries) {
+      const date = new Date(e.finished).toLocaleString('zh-CN',{hour12:false})
+      const label = date+' · '+kind(e)+(e.passed ? '' : ' · 失败')
+      for (const key of ['session','baseline']) $(key).add(new Option(label,e.id))
+    }
+    const previous = entries.slice(1).find(x=>x.passed && kind(x) === kind(entries[0]))
+    $('baseline').value = previous ? previous.id : ''
+    return showComparison()
+  }
+  if (action === 'preview' || action === 'devices') {
+    const clean = action === 'preview'
+    if (clean) {
+      bytes = r.bytes
+      if (!bytes) return note('此记录没有可清理的 Gradle 副本。')
+      note('将删除 '+$('session').value+' 的 Gradle 临时副本（'+mib(bytes)+'），保留 APK、报告和日志。')
+    } else {
+      const ready = r.devices.filter(d => d.state === 'device')
+      if (!ready.length) return note('没有在线且已授权的设备，请连接后重试。',true)
+      $('historyDevice').textContent = ''
+      if (ready.length > 1) $('historyDevice').add(new Option('请选择安装设备',''))
+      for (const d of ready) $('historyDevice').add(new Option([d.model,d.serial].filter(Boolean).join(' · '),d.serial))
+      if (ready.some(d => d.serial === $('device').value)) $('historyDevice').value = $('device').value
+      $('installHistory').disabled = !$('historyDevice').value
+      note('将覆盖安装 '+$('session').value+'，请确认目标设备。')
+    }
+    $('historyDevice').hidden = $('installHistory').hidden = clean
+    $('remove').hidden = !clean
+    $('confirm').hidden = false
+    return
+  }
+  if (action === 'clean') return note(r.removed ? '已清理 '+mib(r.bytes) : '没有可清理的副本。')
+  note(r.installed ? '已安装到 '+r.device : '')
+}
+$('load').onclick = () => sendHistory('history')
+$('session').onchange = $('baseline').onchange = showComparison
+for (const id of ['apk','report','compileLogs','gradleLogs','preview','installHistory']) $(id).onclick = () => sendHistory(id)
+$('historyDevices').onclick = () => sendHistory('devices')
+$('historyDevice').onchange = () => { $('installHistory').disabled = !$('historyDevice').value }
+$('remove').onclick = () => sendHistory('clean')
+$('cancel').onclick = () => { $('confirm').hidden = true; note('') }
 // HBuilderX 4.87 injects the bridge after the inline script has already run.
 function connect() {
   busy(true)

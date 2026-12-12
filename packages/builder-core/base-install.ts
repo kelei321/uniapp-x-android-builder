@@ -25,9 +25,13 @@ export function recordBase(config: BuildConfig, workspace: string, copy: string,
   renameSync(path, baseReceipt(config));
 }
 
-export function installBase(config: BuildConfig, serial?: string, run = adb, validate = validateApk) {
+export function installBase(config: BuildConfig, serial?: string, run = adb, validate = validateApk,
+  selected?: { id: string; checksum: string }) {
   const source = inspectProject(config.project);
   const record = readObject(baseReceipt(config));
+  if (selected && (record.session !== selected.id || record.apkSha256 !== selected.checksum)) {
+    throw new Error('只能安装当前登记的调试基座');
+  }
   const optimization = debugOptimization(config.optimizationConfig ? readOptimizationConfig(config.optimizationConfig) : undefined);
   if (typeof record.session !== 'string' || !/^p10-[\w-]{6}$/.test(record.session) ||
       JSON.stringify(record.inputs) !== JSON.stringify(inputs(config, source.root, optimization))) {

@@ -7,6 +7,13 @@ import { afterEach, expect, it, vi } from 'vitest';
 
 afterEach(() => { vi.useRealTimers(); });
 
+it('keeps the current and historical APK installation controls distinct', () => {
+  const html = readFileSync('extension/panel.html', 'utf8').split('<script>')[0]!;
+  const ids = [...html.matchAll(/\bid="([^"]+)"/g)].map(match => match[1]);
+  expect(new Set(ids).size).toBe(ids.length);
+  expect(ids).toEqual(expect.arrayContaining(['device', 'install', 'historyDevice', 'installHistory']));
+});
+
 it('keeps masked signing prompts and passwords scoped to one Release worker', async () => {
   const env = { UXBUILDER_ANDROID_STORE_PASSWORD: 'inherited' };
   const showInputBox = vi.fn().mockResolvedValueOnce(undefined).mockResolvedValueOnce(' key ');
