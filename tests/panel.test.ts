@@ -1,0 +1,71 @@
+import { readFileSync } from 'node:fs';
+import { EventEmitter } from 'node:events';
+import path from 'node:path';
+import { runInNewContext } from 'node:vm';
+import ts from 'typescript';
+import { afterEach, expect, it, vi } from 'vitest';
+
+afterEach(() => { vi.useRealTimers(); });
+
+it('keeps masked signing prompts and passwords scoped to one Release worker', async () => {
+  const env = { UXBUILDER_ANDROID_STORE_PASSWORD: 'inherited' };
+  const showInputBox = vi.fn().mockResolvedValueOnce(undefined).mockResolvedValueOnce(' key ');
+  const webView = { onDidReceiveMessage: vi.fn(), postMessage: vi.fn() };
+  const worker = Object.assign(new EventEmitter(), { send: vi.fn() });
+  const spawn = vi.fn().mockReturnValue(worker);
+  const modules: Record<string, unknown> = {
+    'node:path': path, 'node:child_process': { spawn },
+    'node:fs': { readFileSync: () => '{"node":"node"}' },
+    hbuilderx: { window: { createWebView: () => ({ webView }), showInputBox } },
+  };
+  const host = ts.transpileModule(readFileSync('packages/hbuilderx/host.cts', 'utf8'), {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+  });
+  const plugin = runInNewContext(host.outputText + '\nmodule.exports', {
+    module: {}, exports: {}, __dirname: '.', process: { env }, require: (id: string) => modules[id],
+  });
+  plugin.activate({ subscriptions: [] });
+  const request = webView.onDidReceiveMessage.mock.calls[0]![0];
+  const release = { action: 'build', buildType: 'release' };
+  await request(release);
+  expect(spawn).not.toHaveBeenCalled();
+  expect(webView.postMessage).toHaveBeenCalledWith({ cancelled: true });
+  await request(release);
+  expect(showInputBox).toHaveBeenCalledTimes(2);
+  expect(showInputBox).toHaveBeenCalledWith({ password: true, prompt: expect.stringContaining('Key Password') });
+  expect(spawn.mock.calls[0]![2].env).toEqual({ ...env, UXBUILDER_ANDROID_KEY_PASSWORD: ' key ' });
+  expect(worker.send).toHaveBeenCalledWith({ action: 'build', buildType: 'release' });
+  worker.emit('message', { result: {} });
+  await request({ action: 'base', buildType: 'release' });
+  expect(showInputBox).toHaveBeenCalledTimes(2);
+  expect(spawn.mock.calls[1]![2].env).toEqual({});
+  expect(env).toEqual({ UXBUILDER_ANDROID_STORE_PASSWORD: 'inherited' });
+});
+
+it('connects when HBuilderX injects its bridge after the panel script, including after a timeout', () => {
+  vi.useFakeTimers();
+  const html = readFileSync('extension/panel.html', 'utf8');
+  const script = html.split('<script>')[1]!.split('</script>')[0]!;
+  const controls = new Map<string, { disabled?: boolean; onclick?: () => void; options?: unknown[] }>();
+  controls.set('profiles', { options: [] });
+  function getElementById(id: string) {
+    if (!controls.has(id)) controls.set(id, {});
+    return controls.get(id)!;
+  }
+  const window = {};
+  runInNewContext(script, { window, document: { getElementById }, setTimeout, clearTimeout, Date });
+  const refresh = getElementById('refresh');
+  expect(refresh.disabled).toBe(true);
+  vi.advanceTimersByTime(10000);
+  expect(refresh.disabled).toBe(false);
+  refresh.onclick!();
+  const bridge = { onDidReceiveMessage: vi.fn(), postMessage: vi.fn() };
+  Object.assign(window, { hbuilderx: bridge });
+  vi.advanceTimersByTime(100);
+  expect(bridge.postMessage).toHaveBeenCalledWith(expect.objectContaining({ action: 'list' }));
+  vi.advanceTimersByTime(15000);
+  expect(refresh.disabled).toBe(false);
+  refresh.onclick!();
+  expect(bridge.onDidReceiveMessage).toHaveBeenCalledTimes(1);
+  expect(bridge.postMessage).toHaveBeenCalledTimes(2);
+});

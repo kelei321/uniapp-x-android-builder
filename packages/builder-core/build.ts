@@ -68,7 +68,12 @@ type BuildReport = {
   validationPassed: boolean; businessVerified: false; failedStage?: string; failure?: string;
 };
 
-type BuildServices = Partial<{ compile: typeof compileProject; build: typeof buildAndroidOffline; preflight: typeof preflightAndroidBuild }>;
+type BuildServices = Partial<{
+  onStage: (name: string, workspace: string) => void;
+  compile: typeof compileProject;
+  build: typeof buildAndroidOffline;
+  preflight: typeof preflightAndroidBuild;
+}>;
 
 export function buildProject(configFile: string, services: BuildServices = {}): BuildReport {
   return runBuild(readBuildConfig(configFile), services, false);
@@ -105,6 +110,7 @@ function runBuild(config: BuildConfig, services: BuildServices, debugBase: boole
   let stage = 'preflight';
   function step<T>(name: string, action: () => T): T {
     stage = name;
+    services.onStage?.(name, workspace);
     const start = Date.now();
     try {
       const result = action();

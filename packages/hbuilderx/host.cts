@@ -1,0 +1,100 @@
+/* eslint-disable @typescript-eslint/no-require-imports -- HBuilderX 4.87 uses a CommonJS extension loader. */
+import child = require('node:child_process');
+import fs = require('node:fs');
+import path = require('node:path');
+
+interface WebView {
+  html: string;
+  onDidReceiveMessage(listener: (message: { action: string; buildType?: string }) => void): void;
+  postMessage(message: unknown): void;
+}
+
+async function releaseEnvironment(cleanEnv: NodeJS.ProcessEnv, ask: (prompt: string) => Promise<unknown>) {
+  const env = { ...cleanEnv };
+  for (const [name, value] of Object.entries(process.env)) {
+    if (/^UXBUILDER_ANDROID_/i.test(name)) env[name.toUpperCase()] = value;
+  }
+  for (const [name, prompt] of [
+    ['UXBUILDER_ANDROID_STORE_PASSWORD', '正式打包：请输入密钥库密码（Store Password）'],
+    ['UXBUILDER_ANDROID_KEY_PASSWORD', '正式打包：请输入密钥密码（Key Password）'],
+  ] as const) {
+    if (env[name]) continue;
+    const value = await ask(prompt);
+    if (typeof value !== 'string' || !value) return;
+    env[name] = value;
+  }
+  return env;
+}
+
+function activate(context: { subscriptions: unknown[] }) {
+  const hx = require('hbuilderx');
+  const panel = hx.window.createWebView('uxbuilder.android', { enableScripts: true });
+  context.subscriptions.push(panel);
+  const view: WebView = panel.webView;
+  const runtime = path.join(__dirname, 'runtime');
+  const node = JSON.parse(fs.readFileSync(path.join(runtime, 'package.json'), 'utf8')).node;
+  let busy = false;
+  let workspace: string | undefined;
+  let apk: string | undefined;
+  let report: string | undefined;
+
+  const cleanEnv = Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^UXBUILDER_ANDROID_/i.test(name)));
+  view.onDidReceiveMessage(async message => {
+    const action = message?.action;
+    if (action === 'output' || action === 'logs') {
+      const target = action === 'output' ? apk : report ?? workspace;
+      if (target) child.execFile(path.join(process.env.SystemRoot!, 'explorer.exe'),
+        target === workspace ? [target] : ['/select,', target], { windowsHide: true, env: cleanEnv });
+      return;
+    }
+    if (!['list', 'describe', 'check', 'build', 'base'].includes(action)) return;
+    if (busy) {
+      view.postMessage({ error: '打包任务仍在运行，请稍后刷新' });
+      return;
+    }
+    if (action !== 'check') workspace = apk = report = undefined;
+    busy = true;
+    let env = cleanEnv;
+    if (action === 'build' && message.buildType === 'release') {
+      try {
+        const signing = await releaseEnvironment(cleanEnv, prompt => hx.window.showInputBox({ prompt, password: true }));
+        if (!signing) {
+          busy = false;
+          view.postMessage({ cancelled: true });
+          return;
+        }
+        env = signing;
+      } catch {
+        busy = false;
+        view.postMessage({ error: '未能获取签名密码，正式打包已取消。' });
+        return;
+      }
+    }
+    const worker = child.spawn(node, [path.join(runtime, 'hbuilderx/worker.js')], {
+      env,
+      cwd: runtime, windowsHide: true, stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
+    });
+    let finished = false;
+    function finish(response: unknown) {
+      if (finished) return;
+      finished = true;
+      busy = false;
+      view.postMessage(response);
+    }
+    worker.on('message', (data: { workspace?: string; result?: { apk?: string; report?: string }; error?: string }) => {
+      if (data.workspace) workspace = data.workspace;
+      if (data.result?.apk) {
+        apk = data.result.apk;
+        report = data.result.report;
+      }
+      if (data.result || data.error) finish(data);
+      else view.postMessage(data);
+    });
+    worker.once('error', () => finish({ error: '无法启动 Node 22，请在本机重新构建并安装插件' }));
+    worker.once('close', code => finish({ error: '打包进程意外退出，退出码 ' + code }));
+    worker.send(message);
+  });
+  view.html = fs.readFileSync(path.join(__dirname, 'panel.html'), 'utf8');
+}
+
+module.exports = { activate, deactivate() {} };

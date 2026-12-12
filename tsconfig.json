@@ -15,7 +15,7 @@
     "noEmit": true
   },
   "include": [
-    "packages/**/*.ts",
+    "packages/**/*.ts", "packages/**/*.cts",
     "tests/**/*.ts",
     "vitest.config.ts"
   ]

@@ -1,0 +1,19 @@
+{
+  "id": "uxbuilder-android",
+  "name": "uxbuilder-android",
+  "displayName": "Android 本地打包",
+  "description": "uni-app x Android VDOM 4.87 离线构建与自定义调试基座",
+  "version": "0.1.0",
+  "publisher": "uxbuilder",
+  "engines": { "HBuilderX": "^4.87.0" },
+  "main": "extension.js",
+  "activationEvents": ["onView:uxbuilder.android"],
+  "contributes": {
+    "viewsContainers": {
+      "rightside": [{ "id": "uxbuilder.android", "title": "Android 本地打包" }]
+    },
+    "views": {
+      "uxbuilder.android": [{ "id": "uxbuilder.android", "title": "Android 本地打包" }]
+    }
+  }
+}

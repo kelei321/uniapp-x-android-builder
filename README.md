@@ -275,3 +275,12 @@ node dist/cli/index.js build --profile shop
 名称区分大小写，最多 64 个字符，以字母、汉字或数字开头，也可包含点、短横线和下划线。重名不会覆盖。`profile remove shop` 只移除登记；删除当前项后需重新选择。配置文件移动后，先移除旧登记再添加新路径。
 
 默认在用户主目录的 `.uxbuilder/profiles.json` 保存名称、绝对路径和当前选择。可用 `UXBUILDER_PROFILE_HOME` 指定独立登记目录。每次使用都重新读取配置。`profile list` 中的 `available` 仅表示配置可读取且格式有效；构建时才检查项目和工具链。不同项目若共用包名，请分配不同的 `workspace`，避免同包名基座登记相互覆盖。
+
+## P12 HBuilderX 4.87 打包面板（Windows）
+
+1. 用 Node 22.12+（22.x）运行 `npm run build`。将生成的整个 `dist/uxbuilder-android` 目录复制到 HBuilderX 4.87 的 `plugins` 下。插件记录本机 Node 可执行文件路径；更换电脑或 Node 路径后需重新构建安装。
+2. 用 P11 的 `profile add` 登记可信的 JSONC 配置。重启 HBuilderX，在「视图 → 插件扩展视图」中打开「Android 本地打包」。之后增删配置只需点击「刷新配置」。
+3. 选择配置并核对包名，点击「环境检测」检查本机工具、已注册的 SDK 和 Gradle 缓存目录。检测不执行编译，不验证签名或完整 Maven 依赖。
+4. 选择「自定义调试基座」或配置对应的 Debug / Release 应用，再点击构建。切换面板配置不改变 CLI 当前选择。构建期间不要同时对同一 HBuilderX 执行其他编译。面板显示实际构建阶段、用时和产物大小；可打开日志目录或定位报告和 APK。
+
+点击「正式打包」时，插件优先使用 HBuilderX 已继承的 P7 签名密码。缺少哪一项，HBuilderX 就用密码框询问哪一项：先是密钥库密码（Store Password），再是密钥密码（Key Password）。两者相同时，在两个框里输入相同的密码。取消或留空会停止本次打包。输入的密码只传给本次正式构建进程，不发给面板，也不写入配置。命令行打包仍需按 P7 设置环境变量。基座安装和真机调试沿用 P10 流程。
