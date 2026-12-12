@@ -149,14 +149,19 @@ describe('configured source-to-APK builds', () => {
     const invalid = runCli(['build', '--config', f.file, '--password', 'never-print-me'], '0.1.0');
     expect(invalid.exitCode).toBe(1); expect(invalid.stderr).not.toContain('never-print-me');
   });
-  it('compiles fresh copies on each run and passes only their output/icons to Gradle', () => {
+  it('compiles fresh copies and passes each snapshot’s Android modules to Gradle', () => {
     const f = fixture();
     const onStage = vi.fn();
     const first = buildProject(f.file, { ...f.services, onStage });
     expect(onStage.mock.calls).toEqual(first.stages.map(stage => [stage.name, first.workspace]));
     expect(readFileSync(first.apkPath!, 'utf8')).toBe('first-source');
     put(join(f.project, 'main.uts'), 'changed-source');
+    const manifest = join(f.project, 'manifest.json');
+    const modules = { 'uni-location': { system: {} } };
+    put(manifest, '// Android modules\n' + JSON.stringify({ ...JSON.parse(readFileSync(manifest, 'utf8')),
+      'app-android': { distribute: { modules } } }));
     const second = buildProject(f.file, f.services);
+    expect(f.services.build.mock.calls.map(([options]) => options.business?.sourceModules)).toEqual([{}, modules]);
     expect(readFileSync(second.apkPath!, 'utf8')).toBe('changed-source');
     expect(second.workspace).not.toBe(first.workspace);
     expect(second).toMatchObject({ passed: true, buildType: 'debug', validationPassed: false, businessVerified: false });
