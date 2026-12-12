@@ -2,10 +2,11 @@
 import child = require('node:child_process');
 import fs = require('node:fs');
 import path = require('node:path');
+import type { AppArtifact } from '../builder-core/devices.js';
 
 interface WebView {
   html: string;
-  onDidReceiveMessage(listener: (message: { action: string; buildType?: string }) => void): void;
+  onDidReceiveMessage(listener: (message: { action: string; buildType?: string; name?: string }) => void): void;
   postMessage(message: unknown): void;
 }
 
@@ -37,6 +38,7 @@ function activate(context: { subscriptions: unknown[] }) {
   let workspace: string | undefined;
   let apk: string | undefined;
   let report: string | undefined;
+  let app: { profile: string; artifact: AppArtifact } | undefined;
 
   const cleanEnv = Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^UXBUILDER_ANDROID_/i.test(name)));
   view.onDidReceiveMessage(async message => {
@@ -47,13 +49,14 @@ function activate(context: { subscriptions: unknown[] }) {
         target === workspace ? [target] : ['/select,', target], { windowsHide: true, env: cleanEnv });
       return;
     }
-    const history = ['history', 'apk', 'report', 'compileLogs', 'gradleLogs', 'preview', 'clean', 'devices', 'install'].includes(action);
-    if (!history && !['list', 'describe', 'check', 'build', 'base'].includes(action)) return;
+    const history = ['history', 'apk', 'report', 'compileLogs', 'gradleLogs', 'preview', 'clean', 'installHistory'].includes(action);
+    if (!history && !['list', 'describe', 'check', 'build', 'base', 'devices', 'installBase', 'installApp'].includes(action)) return;
     if (busy) {
       view.postMessage({ error: '打包任务仍在运行，请稍后刷新' });
       return;
     }
-    if (!history && action !== 'check') workspace = apk = report = undefined;
+    if (['list', 'describe', 'build', 'base'].includes(action)) workspace = apk = report = undefined;
+    if (['list', 'describe', 'build'].includes(action)) app = undefined;
     busy = true;
     let env = cleanEnv;
     if (action === 'build' && message.buildType === 'release') {
@@ -82,7 +85,7 @@ function activate(context: { subscriptions: unknown[] }) {
       busy = false;
       view.postMessage(response);
     }
-    worker.on('message', (data: { workspace?: string; result?: { apk?: string; report?: string; reveal?: string }; error?: string }) => {
+    worker.on('message', (data: { workspace?: string; result?: { apk?: string; report?: string; artifact?: AppArtifact; reveal?: string }; error?: string }) => {
       if (data.result?.reveal) {
         const file = data.result.reveal;
         child.execFile(path.join(process.env.SystemRoot!, 'explorer.exe'),
@@ -92,13 +95,20 @@ function activate(context: { subscriptions: unknown[] }) {
       if (data.result?.apk) {
         apk = data.result.apk;
         report = data.result.report;
+        if (action === 'build' && message.name && data.result.artifact) {
+          app = { profile: message.name, artifact: data.result.artifact };
+          delete data.result.artifact;
+        }
       }
       if (data.result || data.error) finish(data);
       else view.postMessage(data);
     });
     worker.once('error', () => finish({ error: '无法启动 Node 22，请在本机重新构建并安装插件' }));
     worker.once('close', code => finish({ error: '打包进程意外退出，退出码 ' + code }));
-    worker.send(message);
+    // The WebView selects a device, never a local APK path.
+    worker.send(action === 'installApp'
+      ? { ...message, artifact: app && app.profile === message.name ? app.artifact : undefined }
+      : message);
   });
   view.html = fs.readFileSync(path.join(__dirname, 'panel.html'), 'utf8');
 }

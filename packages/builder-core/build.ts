@@ -3,7 +3,8 @@ import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { debugOptimization, debugServer } from './debug-base.js';
 import { recordBase } from './base-install.js';
-import { compileProject } from './compiler.js';
+import { sourceModules } from './native-modules.js';
+import { compileProject, recordExport } from './compiler.js';
 import { buildAndroidOffline, preflightAndroidBuild } from './gradle.js';
 import { findAndroidTools } from './apk-validation.js';
 import { asObject, readObject } from './jsonc.js';
@@ -26,13 +27,17 @@ export function readBuildConfig(file: string): BuildConfig {
   let raw;
   try { raw = readObject(path); }
   catch { throw new Error('Invalid build config JSONC object'); }
+  return parseBuildConfig(raw, dirname(path));
+}
+
+export function parseBuildConfig(raw: Record<string, unknown>, directory: string): BuildConfig {
   const fields = ['project', 'hbuilderx', 'androidSdk', 'javaHome', 'workspace', 'sdkVersion', 'applicationId', 'buildType', 'gradleUserHome', 'optimizationConfig', 'signing'];
   for (const key of Object.keys(raw)) if (!fields.includes(key)) throw new Error('Unsupported build config field: ' + key);
   function string(value: unknown, label: string): string {
     if (typeof value !== 'string' || !value.trim() || /[\x00-\x1f]/.test(value)) throw new Error('Invalid build config ' + label);
     return value;
   }
-  const localPath = (value: unknown, label: string) => resolve(dirname(path), string(value, label));
+  const localPath = (value: unknown, label: string) => resolve(directory, string(value, label));
   const buildType = raw.buildType ?? 'debug';
   if (buildType !== 'debug' && buildType !== 'release') throw new Error('Invalid build config buildType; expected debug or release');
   if (raw.sdkVersion !== '4.87') throw new Error('Build config sdkVersion must be 4.87');
@@ -66,9 +71,13 @@ type BuildReport = {
   compileReport?: string; gradleReport?: string; businessAssemblyReport?: string; apkValidationReport?: string;
   apkPath?: string; apkSize?: number; apkSha256?: string; mappingPath?: string;
   validationPassed: boolean; businessVerified: false; failedStage?: string; failure?: string;
+  exportCache?: ReturnType<typeof compileProject>['cache'];
+  gradleCacheHits?: number;
+  cacheWarning?: string;
 };
 
 type BuildServices = Partial<{
+  rebuild: boolean;
   onStage: (name: string, workspace: string) => void;
   compile: typeof compileProject;
   build: typeof buildAndroidOffline;
@@ -84,11 +93,11 @@ export function buildBase(configFile: string, services: BuildServices = {}) {
   return runBuild({ ...config, buildType: 'debug', signing: undefined }, services, true);
 }
 
-export function checkedWorkspace(config: BuildConfig, registry = new SdkRegistry()) {
+export function buildWorkspace(config: BuildConfig, sdkRoot: string) {
   // Check the destination before creating anything, including aliases through existing parents.
   const root = join(realpathSync(dirname(config.workspace)), basename(config.workspace));
   if (existsSync(root) && (!lstatSync(root).isDirectory() || lstatSync(root).isSymbolicLink())) throw new Error('Unsafe build workspace');
-  const forbidden = [config.project, config.hbuilderx, config.androidSdk, config.javaHome, registry.root,
+  const forbidden = [config.project, config.hbuilderx, config.androidSdk, config.javaHome, sdkRoot,
     config.gradleUserHome ?? process.env.GRADLE_USER_HOME ?? join(homedir(), '.gradle')];
   for (const path of forbidden) {
     const actual = existsSync(path) ? realpathSync(path) : resolve(path);
@@ -100,7 +109,7 @@ export function checkedWorkspace(config: BuildConfig, registry = new SdkRegistry
 function runBuild(config: BuildConfig, services: BuildServices, debugBase: boolean): BuildReport {
   const registry = new SdkRegistry();
   const redact = signingRedactor();
-  const root = checkedWorkspace(config, registry);
+  const root = buildWorkspace(config, registry.root);
   mkdirSync(root, { recursive: true });
   const workspace = mkdtempSync(join(root, debugBase ? 'p10-' : 'p9-'));
   const reports = join(workspace, 'reports'), artifacts = join(workspace, 'artifacts');
@@ -158,23 +167,27 @@ function runBuild(config: BuildConfig, services: BuildServices, debugBase: boole
     const compileRoot = join(workspace, 'compile');
     mkdirSync(compileRoot);
     const compiled = step('compile', () => {
-      const result = (services.compile ?? compileProject)({ project: config.project, hbuilderx: config.hbuilderx, workspace: compileRoot });
+      const result = (services.compile ?? compileProject)({ project: config.project, hbuilderx: config.hbuilderx,
+        workspace: compileRoot, cacheRoot: root, rebuild: services.rebuild });
       const copy = resolve(result.output, '../../..');
       if (!result.passed || !within(compileRoot, result.workspace) || !within(result.workspace, copy) ||
           result.output !== join(copy, 'unpackage/resources/app-android')) throw new Error('Compiler did not return this run\'s isolated Android output');
       return result;
     });
     report.compileReport = join(compiled.workspace, 'reports/acceptance-report.json');
+    report.exportCache = compiled.cache;
     const iconRoot = resolve(compiled.output, '../../..');
     report.versionCode = compiled.artifacts.versionCode; report.versionName = compiled.artifacts.versionName;
     const gradleRoot = join(workspace, 'gradle');
     mkdirSync(gradleRoot);
     const built = step('gradle', () => (services.build ?? buildAndroidOffline)({
-      debugBase, sdkVersion: config.sdkVersion, androidSdk: config.androidSdk, javaHome: config.javaHome, workspace: gradleRoot,
+      debugBase, rebuild: services.rebuild, sdkVersion: config.sdkVersion, androidSdk: config.androidSdk, javaHome: config.javaHome, workspace: gradleRoot,
       gradleUserHome: config.gradleUserHome, buildType: config.buildType, optimizationConfig: config.optimizationConfig, signing: config.signing,
-      business: { output: compiled.output, applicationId: config.applicationId, iconRoot },
+      business: { output: compiled.output, applicationId: config.applicationId, iconRoot,
+        sourceModules: sourceModules(iconRoot, compiled.artifacts.appId) },
     }, registry));
     report.gradleReport = join(built.workspace, 'reports/gradle-build-report.json');
+    report.gradleCacheHits = built.taskCache?.restored.length;
     step('artifacts', () => {
       if (!built.passed || built.buildKind !== 'business' || built.buildType !== config.buildType || built.applicationId !== config.applicationId ||
           built.versionCode !== report.versionCode || built.versionName !== report.versionName || !within(gradleRoot, built.workspace) ||
@@ -193,6 +206,12 @@ function runBuild(config: BuildConfig, services: BuildServices, debugBase: boole
     if (debugBase) step('register-base', () => recordBase(config, workspace, iconRoot, report.apkSha256!, built.baseOptimization!));
     report.passed = true;
     saveReport();
+    try {
+      recordExport(workspace, compiled);
+    } catch {
+      report.cacheWarning = 'Unable to update local Android export cache index';
+      saveReport();
+    }
     return report;
   } catch (error) {
     report.failedStage = stage;

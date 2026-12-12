@@ -1,14 +1,28 @@
-import { copyFileSync, cpSync, mkdirSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { copyFileSync, mkdirSync, readdirSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+
+// Only ship modules from the current source tree, not stale output from another branch.
+function copyCore(runtime) {
+  const source = 'packages/builder-core';
+  for (const path of readdirSync(source, { recursive: true })) {
+    if (!path.endsWith('.ts') || path.endsWith('.d.ts')) continue;
+    const file = join('builder-core', path.replace(/\.ts$/, '.js'));
+    mkdirSync(dirname(join(runtime, file)), { recursive: true });
+    copyFileSync(join('dist', file), join(runtime, file));
+  }
+}
 
 // HBuilderX 4.87 runs its extension host on Node 18. Keep the build engine on Node 22.
-const plugin = 'dist/uxbuilder-android';
-const runtime = join(plugin, 'runtime');
-mkdirSync(join(runtime, 'hbuilderx'), { recursive: true });
-for (const name of ['package.json', 'panel.html']) copyFileSync(join('extension', name), join(plugin, name));
-copyFileSync('dist/hbuilderx/host.cjs', join(plugin, 'extension.js'));
-copyFileSync('dist/hbuilderx/worker.js', join(runtime, 'hbuilderx/worker.js'));
-cpSync('dist/builder-core', join(runtime, 'builder-core'), {
-  recursive: true, filter: path => !path.endsWith('.map') && !path.endsWith('.d.ts'),
-});
-writeFileSync(join(runtime, 'package.json'), JSON.stringify({ type: 'module', node: process.execPath }));
+function bundle(folder, source, prefix) {
+  const plugin = join('dist', folder);
+  const runtime = join(plugin, 'runtime');
+  mkdirSync(join(runtime, 'hbuilderx'), { recursive: true });
+  for (const name of ['package.json', 'panel.html']) copyFileSync(join(source, name), join(plugin, name));
+  copyFileSync(join('dist/hbuilderx', prefix + 'host.cjs'), join(plugin, 'extension.js'));
+  copyFileSync(join('dist/hbuilderx', prefix + 'worker.js'), join(runtime, 'hbuilderx/worker.js'));
+  copyCore(runtime);
+  writeFileSync(join(runtime, 'package.json'), JSON.stringify({ type: 'module', node: process.execPath }));
+}
+
+bundle('uxbuilder-android', 'extension', '');
+bundle('uxbuilder-profiles', 'extension/profiles', 'profile-');

@@ -213,6 +213,46 @@ function businessFixture() {
 }
 
 describe('P5 business offline build integration', () => {
+  it('overrides Gradle user cache defaults for an explicit full build', () => {
+    const f = businessFixture(), seen: string[] = [];
+    const result = buildAndroidOffline({ sdkVersion: '4.87', androidSdk: f.android, javaHome: f.java, workspace: f.workspace,
+      gradleUserHome: f.gradleHome, platform: 'win32', business: f.business, rebuild: true }, f.registry, runner({}, seen));
+    expect(seen[2]).toContain('--no-build-cache');
+    expect(result.taskCache).toEqual({ enabled: false, restored: [] });
+  });
+
+  it('applies the combined Android module plan to Gradle and the business report', () => {
+    const f = businessFixture();
+    const path = join(f.business.output, f.appId, 'www/manifest.json');
+    const exported = JSON.parse(readFileSync(path, 'utf8'));
+    exported['app-android'].distribute.modules = { 'uni-storage': {}, 'uni-event': {} };
+    writeFileSync(path, JSON.stringify(exported));
+    for (const module of ['uni-storage', 'uni-payment', 'uni-payment-alipay', 'uni-payment-wxpay']) {
+      writeFileSync(join(f.sdk, 'SDK/libs', module + '-release.aar'),
+        zipFixture({ 'AndroidManifest.xml': Buffer.from('<manifest/>') }));
+    }
+    const app = join(f.project, 'app/build.gradle');
+    const alipay = 'com.alipay.sdk:alipaysdk-android:15.8.17';
+    const wechat = 'com.tencent.mm.opensdk:wechat-sdk-android:6.8.0';
+    writeFileSync(app, readFileSync(app, 'utf8') + [
+      'dependencies {', "    implementation fileTree(include: ['*.aar','*.jar'], dir: '../../SDK/libs')",
+      "    implementation '" + alipay + "'", "    implementation '" + wechat + "'", '}', '',
+    ].join('\n'));
+    const optimizationConfig = join(f.root, 'optimization.json');
+    writeFileSync(optimizationConfig, JSON.stringify({ sdkLibraries: ['uni-storage-release.aar'], excludeMaven: [alipay, wechat] }));
+    const business = { ...f.business, sourceModules: { 'uni-payment': { alipay: {} } } };
+    const result = buildAndroidOffline({ sdkVersion: '4.87', androidSdk: f.android, javaHome: f.java, workspace: f.workspace,
+      gradleUserHome: f.gradleHome, platform: 'win32', business, optimizationConfig }, f.registry, runner());
+    const text = readFileSync(join(result.project, 'app/build.gradle'), 'utf8');
+    expect(text).toContain('uni-payment-alipay-release.aar');
+    expect(text).toContain(alipay);
+    expect(text).not.toMatch(/wxpay|wechat-sdk/);
+    const report = JSON.parse(readFileSync(result.businessAssemblyReport!, 'utf8'));
+    expect(report.runtimeConfiguration.nativeModules).toMatchObject({
+      source: ['uni-payment'], exported: ['uni-event', 'uni-storage'], restoredMaven: [alipay],
+      addedLibraries: ['uni-payment-alipay-release.aar', 'uni-payment-release.aar'],
+    });
+  });
   it('applies P6 only when an explicit optimization config is supplied', () => {
     const f = businessFixture();
     const config = join(f.root, 'optimization.json');
@@ -315,6 +355,30 @@ function releaseRunner(applicationId: string, seen: SeenReleaseCall[] = [], opti
 }
 
 describe('P7 Release build and signing', () => {
+  it.each(['FROM-CACHE', 'SKIPPED'])('distinguishes restored Release tasks from skipped tasks: %s', outcome => {
+    const f = releaseFixture(true), calls: SeenReleaseCall[] = [];
+    const delegate = releaseRunner('example.business', calls);
+    const cached: GradleRunner = (...args) => {
+      const result = delegate(...args);
+      if (args[1].includes(':app:assembleRelease')) {
+        expect(args[1]).toContain('--build-cache');
+        result.stdout = Buffer.from(result.stdout.toString().replace(/^(> Task .+)$/gm, '$1 ' + outcome));
+      }
+      return result;
+    };
+    const build = () => buildAndroidOffline({ sdkVersion: '4.87', androidSdk: f.android, javaHome: f.java, workspace: f.workspace,
+      gradleUserHome: f.gradleHome, platform: 'win32', buildType: 'release', business: f.business }, f.registry, cached);
+    if (outcome === 'SKIPPED') {
+      expect(build).toThrow('R8/resource shrinking execution evidence');
+      expect(calls.some(call => call.args.includes('sign'))).toBe(false);
+    } else {
+      const result = build();
+      expect(result).toMatchObject({ r8Executed: false, validationPassed: true,
+        taskCache: { enabled: true, restored: [':app:minifyReleaseWithR8', ':app:shrinkReleaseRes'] } });
+      expect(calls.some(call => call.args.includes('sign'))).toBe(true);
+      expect(calls.some(call => call.args.includes('verify'))).toBe(true);
+    }
+  });
   it('uses profile-provided signing identity while passwords remain in the environment', () => {
     const f = releaseFixture(), seen: SeenReleaseCall[] = [];
     vi.stubEnv('UXBUILDER_ANDROID_KEYSTORE', undefined); vi.stubEnv('UXBUILDER_ANDROID_KEY_ALIAS', undefined);

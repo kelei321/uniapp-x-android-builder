@@ -1,4 +1,5 @@
 import { join } from 'node:path';
+import { existsSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { buildBase, buildProject, readBuildConfig } from '../builder-core/build.js';
 import { ProfileRegistry } from '../builder-core/profiles.js';
@@ -8,10 +9,11 @@ import { diagnoseEnvironment } from '../builder-core/doctor.js';
 import { readOptimizationConfig } from '../builder-core/optimization.js';
 import { signingRedactor } from '../builder-core/signing.js';
 import { cleanup, history, locate, reinstall } from '../builder-core/history.js';
-import { onlineDevices } from '../builder-core/base-install.js';
+import { baseReceipt, installBase } from '../builder-core/base-install.js';
+import { DeviceSelectionError, installApp, listDevices, type AppArtifact } from '../builder-core/devices.js';
 
 type Request = { action: string; name?: string; project?: string; applicationId?: string; buildType?: string;
-  id?: string; bytes?: number; device?: string };
+  id?: string; bytes?: number; rebuild?: boolean; serial?: string; artifact?: AppArtifact };
 type Send = (message: Record<string, unknown>) => void;
 
 export function perform(request: Request, send: Send) {
@@ -27,7 +29,7 @@ export function perform(request: Request, send: Send) {
   if (request.action === 'describe') {
     const opt = config.optimizationConfig ? readOptimizationConfig(config.optimizationConfig) : undefined;
     const info = inspectProject(project);
-    return { project, applicationId, buildType, sdkVersion, version: info.versionName,
+    return { project, applicationId, buildType, sdkVersion, version: info.versionName, hasBase: existsSync(baseReceipt(config)),
       abi: opt?.abiFilters?.join(', ') ?? '按项目配置', minify: opt?.minify };
   }
   if (request.project !== project || request.applicationId !== applicationId || request.buildType !== buildType) {
@@ -35,13 +37,22 @@ export function perform(request: Request, send: Send) {
   }
   if (request.action === 'history') return { entries: history(config) };
   if (request.id) {
-    const { action, id, device } = request;
+    const { action, id } = request;
     if (action === 'apk' || action === 'report' || action === 'compileLogs' || action === 'gradleLogs') {
       return { reveal: locate(config, id, action) };
     }
     if (action === 'preview' || action === 'clean') return cleanup(config, id, action === 'clean' ? request.bytes : undefined);
-    if (action === 'devices') return { devices: onlineDevices(config).devices };
-    if (action === 'install' && device) return reinstall(config, id, device);
+  }
+  if (request.action === 'devices') return { devices: listDevices(config), hasBase: existsSync(baseReceipt(config)) };
+  if (request.action === 'installHistory' || request.action === 'installBase' || request.action === 'installApp') {
+    if (typeof request.serial !== 'string' || !request.serial) throw new Error('请选择已授权的设备。');
+    if (request.action === 'installBase') return installBase(config, request.serial);
+    if (request.action === 'installHistory') {
+      if (!request.id) throw new Error('请选择构建记录。');
+      return reinstall(config, request.id, request.serial);
+    }
+    if (!request.artifact) throw new Error('请先在当前面板生成应用 APK。');
+    return installApp(config, request.artifact, request.serial);
   }
   if (request.action === 'check') {
     const doctor = diagnoseEnvironment({ hbuilderx, env: { JAVA_HOME: javaHome, ANDROID_HOME: androidSdk } });
@@ -53,9 +64,12 @@ export function perform(request: Request, send: Send) {
   }
   if (request.action !== 'base' && request.action !== 'build') throw new Error('未知构建操作');
   const build = request.action === 'base' ? buildBase : buildProject;
-  const report = build(file, { onStage: (stage, workspace) => send({ stage, workspace }) });
+  const report = build(file, { rebuild: request.rebuild === true, onStage: (stage, workspace) => send({ stage, workspace }) });
   return { apk: report.apkPath, size: report.apkSize, report: join(report.workspace, 'reports/build-report.json'),
-    stages: report.stages, validated: report.validationPassed };
+    artifact: request.action === 'build' && report.apkPath && report.apkSha256
+      ? { project, applicationId, apk: report.apkPath, apkSha256: report.apkSha256 } : undefined,
+    stages: report.stages, validated: report.validationPassed, exportStatus: report.exportCache?.status,
+    gradleCacheHits: report.gradleCacheHits, cacheWarning: report.cacheWarning };
 }
 
 if (process.send && process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
@@ -64,7 +78,11 @@ if (process.send && process.argv[1] && pathToFileURL(process.argv[1]).href === i
     try {
       send({ result: perform(request, send) });
     } catch (error) {
-      send({ error: signingRedactor()(error instanceof Error ? error.message : String(error)) });
+      const message = error instanceof Error ? error.message : String(error);
+      if (error instanceof DeviceSelectionError) send({ error: '设备已断开或未授权，请刷新设备。' });
+      else if (message.includes('INSTALL_FAILED_UPDATE_INCOMPATIBLE')) {
+        send({ error: '设备上已有同包名但签名不同的应用。请核对签名，未卸载原应用。' });
+      } else send({ error: signingRedactor()(message) });
     }
   });
 }

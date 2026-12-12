@@ -48,16 +48,12 @@ node dist/cli/index.js history list --profile shop
 | 切换项目、使用图形界面 | [多项目配置](#p11-多项目配置管理) · [安装打包面板](#p12-hbuilderx-487-打包面板windows) |
 | 查找旧包、重新安装、释放空间 | [构建历史与产物管理](#p17-构建历史与产物管理) |
 
-## 版本与功能范围
+## 安装完整插件（Windows）
 
-本分支在 P12 打包面板基础上增加 P17 构建历史。P13～P16 分别在独立分支开发，**当前版本不包含以下四项扩展**。切换分支后需重新运行 `npm run build`；本地构建不会自动更新已安装的 HBuilderX 插件。
+运行 `npm run build` 后，将下面两个目录一起复制到 HBuilderX 4.87 的 `plugins` 目录，重启编辑器后从「视图 → 插件扩展视图」打开。更新时先备份旧版插件，使用同一批构建的两个目录。项目配置通过本机登记目录共享。
 
-| 独立分支 | 功能 |
-| --- | --- |
-| `codex/p13-device-manager` | 查看 ADB 设备状态，选择设备安装本次应用或已登记基座 |
-| `codex/p14-manifest-modules` | 根据源码及导出清单匹配原生模块，补齐所需 SDK 库和 Maven 声明 |
-| `codex/p15-profile-editor` | 在「Android 配置管理」视图编辑项目、证书路径、别名、ABI 和 R8 |
-| `codex/p16-incremental-builds` | 复用经校验的 Android 导出和本地 Gradle 任务缓存 |
+- `dist/uxbuilder-profiles` → **Android 配置管理**：新建或编辑项目、证书路径、别名、ABI 和 R8，保存后在打包面板刷新配置。
+- `dist/uxbuilder-android` → **Android 本地打包**：自动匹配原生模块，增量构建应用或基座，选择设备安装，查看历史和清理临时文件。
 
 ## 开发原则
 
@@ -172,7 +168,7 @@ node dist/cli/index.js gradle build --sdk-version 4.87 --android-sdk "C:\Android
 - `keepClasses`：额外反射/JNI/JSON 模型类名或包通配符，例如 `cn.example.scanner.**`。内置保留应用 BuildConfig、DCloud、UTS 和业务生成类，插件自带 consumer rules 继续参与 R8。
 - SDK GIF 1.2.29 的平铺 AAR 缺少 POM，优化模式补充其上游运行依赖 `com.getkeepsafe.relinker:relinker:1.4.5`。Fastjson 1.2.83 的可选 AWT、Guava、Joda、Moneta、JAX-RS、Springfox 适配器按引用方设置精确告警规则，不全局忽略缺类。[GIF 上游依赖](https://github.com/koral--/android-gif-drawable/blob/v1.2.29/build.gradle)、[Fastjson 可选适配器](https://github.com/alibaba/fastjson/blob/1.2.83/src/main/java/com/alibaba/fastjson/serializer/SerializeConfig.java)
 
-依赖选择必须同时启用 R8。白名单是配置作者对依赖范围的声明，R8 静态检查不能证明动态反射、JNI 或服务端下发路径完整，也不能替代安装后的登录、Logo 弹窗、扫码等业务复验。不要仅凭插件 ID 或源码关键词自动裁剪。
+依赖选择必须同时启用 R8。直接使用 P6 构建已导出的资源时，白名单仍是严格限制；从源码构建应用或基座时，P14 会在此基础上补齐模块所需依赖。R8 静态检查不能证明动态反射、JNI 或服务端下发路径完整，也不能替代安装后的登录、Logo 弹窗、扫码等业务复验。不要仅凭插件 ID 或源码关键词自动裁剪。
 
 业务装配报告记录运行时保留/排除的 SDK 库及排除项 SHA256、移除的模板 Maven 声明和补充坐标；Gradle 报告记录 ABI、压缩方式、缩减开关、APK 字节数及日志。依赖未缓存仍离线失败，不自动联网。优化配置可能暴露私有插件信息，保留在本地，勿提交业务产物、SDK 或 APK。
 
@@ -265,11 +261,11 @@ Release 密码仍通过 P7 的本地安全输入方式设置 `UXBUILDER_ANDROID_
 每次构建创建独立 `p9-*` 会话：
 
 1. 检查项目、HBuilderX 文件布局、优化/签名配置，校验已注册 SDK，并检查 Android/JDK 文件、Gradle distribution 和 Maven 缓存目录。
-2. 复用 P3，从当前源码创建隔离副本并编译；P4～P7 仅消费本次编译的 Android 输出和同一副本的图标。
+2. 从当前源码创建隔离副本。P16 命中时恢复并校验 Android 导出，否则调用 P3 编译。P4～P7 仅消费本次会话的 Android 输出和同一副本的图标。
 3. 在另一个隔离子工作区装配业务和 UTS，运行离线 Gradle、Release R8、签名及最终 APK 深度验证。
 4. 将最终 APK、编译/Gradle/业务报告、Release APK 校验报告及启用 R8 时的 Release `mapping.txt` 收集到本次会话的 `artifacts`。
 
-`reports/build-report.json` 记录阶段结果、失败阶段、诊断报告位置和交付产物路径。配置格式或工作区安全检查失败时，CLI 直接报错；会话创建后的失败保留本次报告和底层日志，不复用旧输出、不回退到 Debug。预检只证明缓存目录和工具文件存在；实际插件所需的完整 Maven 依赖仍由编译后的 `--offline` Gradle 检查，缺项见 Gradle 日志，不自动下载。JDK/Gradle/HBuilderX 版本仍由原执行器的实际命令验证。
+`reports/build-report.json` 记录阶段结果、失败阶段、诊断报告位置和交付产物路径。配置格式或工作区安全检查失败时，CLI 直接报错；会话创建后的失败保留本次报告和底层日志，不复用旧 APK、不回退到 Debug。预检只证明缓存目录和工具文件存在；实际插件所需的完整 Maven 依赖仍由编译后的 `--offline` Gradle 检查，缺项见 Gradle 日志，不自动下载。JDK/Gradle/HBuilderX 版本仍由原执行器的实际命令验证。
 
 APK 收集只是原字节复制，不重新签名。`mapping.txt` 需与对应 APK 一起保管，用于混淆后崩溃定位；日志、报告、mapping 和 APK 均保留在本地，不上传仓库或 CI。普通 Debug 包默认不做深度校验。每个新版本都需按 P8 重新验收。
 
@@ -330,6 +326,57 @@ node dist/cli/index.js build --profile shop
 4. 选择「自定义调试基座」或配置对应的 Debug / Release 应用，再点击构建。切换面板配置不改变 CLI 当前选择。构建期间不要同时对同一 HBuilderX 执行其他编译。面板显示实际构建阶段、用时和产物大小；可打开日志目录或定位报告和 APK。
 
 点击「正式打包」时，插件优先使用 HBuilderX 已继承的 P7 签名密码。缺少哪一项，HBuilderX 就用密码框询问哪一项：先是密钥库密码（Store Password），再是密钥密码（Key Password）。两者相同时，在两个框里输入相同的密码。取消或留空会停止本次打包。输入的密码只传给本次正式构建进程，不发给面板，也不写入配置。命令行打包仍需按 P7 设置环境变量。基座安装和真机调试沿用 P10 流程。
+
+## P13 面板真机安装
+
+先用 USB 授权调试，或通过无线调试完成 ADB 配对和连接。面板在读取配置和构建成功后自动查询当前 Android SDK 的设备，也可以点「刷新设备」。只有一台在线且已授权的设备时自动选中；多台时按型号和序列号选择。离线或未授权的设备不能安装。
+
+- **安装调试基座**：选择「自定义调试基座」，安装该项目最近登记的基座。安装前会重新检查原生依赖、项目配置和 APK；发生变化时请重新生成基座。
+- **安装应用**：在当前面板生成 Debug 或 Release 应用后，点击相应的安装按钮。切换或刷新项目配置后，可通过「查看历史」重新安装旧包。安装前会核对本次构建的 APK 完整性。
+
+安装会再次核对选中的设备，并使用 `adb -s <序列号> install -r` 更新同包名应用。基座和正式包的签名可能不同；如出现 `INSTALL_FAILED_UPDATE_INCOMPATIBLE`，请先确认设备、签名和数据备份。面板不会自动卸载应用或清除数据。
+
+## P14 根据 manifest.json 匹配 Android 原生依赖
+
+在 HBuilderX 4.87 的「安卓 App 配置」中选择模块，然后照常打包应用或生成基座。CLI 和面板都读取本次源码副本与编译导出清单的 `app-android.distribute.modules`，合并显式配置和编译器识别的模块。比如只启用支付宝和系统定位，可在项目现有的 `modules` 中配置：
+
+```json
+{
+  "uni-payment": { "alipay": {} },
+  "uni-location": { "system": {} }
+}
+```
+
+构建器为这两个服务注册支付宝和系统定位，不会仅因存在支付或定位模块而同时注册微信支付、腾讯定位。内置扫码还会引入条码识别、相机、媒体等依赖。第三方 UTS 插件继续使用其导出的原生配置，不按插件名称猜测功能。
+
+从源码构建时，已有的 `sdkLibraries` 作为起点，构建器补入模块依赖的 AAR/JAR，并保留原本会被 `excludeMaven` 移除的必要 Maven 声明。调整仅作用于本次隔离工程。未配置 SDK 白名单时仍保留全部 SDK 库。直接用 `gradle build` 处理已导出的资源时，若 P6 配置与所需依赖冲突，会指出缺少的依赖，不会扩大白名单。
+
+在 `artifacts/business-report.json` 中查看 `runtimeConfiguration.nativeModules`：`source` 和 `exported` 为两份清单的模块名，`resolved` 包含间接依赖，`addedLibraries` 和 `restoredMaven` 为本次自动补齐项。实际注册类见同级 `retainedRegistrations`。
+
+匹配范围为 4.87 VDOM SDK 及其 Gradle 模板。缺少本地库、模板依赖或不支持的服务提供商会中止装配。离线构建仍需预先缓存 Maven 依赖；支付、地图、推送等服务的密钥、签名绑定及平台开通需单独配置。详见 [DCloud 安卓 App 配置](https://doc.dcloud.net.cn/uni-app-x/collocation/manifest-android.html)。
+
+## P15 Android 配置管理（Windows）
+
+运行 `npm run build`，将整个 `dist/uxbuilder-profiles` 复制到 HBuilderX 4.87 的 `plugins` 目录。它和 `uxbuilder-android` 是两个独立插件。重启 HBuilderX，在「视图 → 插件扩展视图」中打开「Android 配置管理」。
+
+1. 点击「新建」，或选中已有配置后点击「编辑配置」。填写包名、项目目录、应用类型和独立的构建目录。新建时沿用当前所选配置的工具链路径，在「工具链」核对 HBuilderX、Android SDK、JDK 17 和 Gradle 缓存目录。
+2. 在「签名与架构」选择密钥库并填写别名，也可以复用其他配置的路径和别名，或改用 P7 环境变量。保存时检查文件可读性和别名格式；实际签名时才校验密码与密钥。管理面板不接收密码。Debug 应用与基座仍使用调试签名。
+3. 默认跟随项目架构。取消勾选后可多选 arm64-v8a、armeabi-v7a、x86_64、x86。请核对原生插件对目标架构的支持。已有依赖裁剪规则时必须启用 R8；修改架构会保留 SDK、Maven 和类保留规则。
+4. 保存后在「Android 本地打包」点击「刷新配置」并重新选择项目。「设为默认」会改变 CLI 的 `--current` 选择；仅浏览或新建不会切换默认配置。
+
+管理面板与 CLI 共用 P11 登记目录。每次保存都会在该目录下生成 `profile-*/build.json` 并更新登记，不覆盖原始 JSONC。若改变架构或 R8，所需的优化配置也会独立保存，其他项目仍使用原文件。直接使用 `--config` 的命令仍读取指定文件；要使用面板保存的版本，请用 `--profile <名称>`。移除仅取消登记，保留项目、配置文件和证书。
+
+## P16 增量构建与本地缓存
+
+使用同一个工作区再次执行 `build` 或 `base build`，或在打包面板中再次构建，即可使用缓存。无需复制上次 APK，也不用手动管理 Gradle 任务。
+
+- **HBuilderX 导出**：同一工作区按 AppID 记录最近一次成功构建。比对项目路径、实际复制的源码文件清单与内容、HBuilderX 路径和版本、编译插件版本文件。命中时将上次 Android 导出复制到本次隔离目录，校验身份及所有导出文件的完整性。修改源码、资源、manifest 或 UTS 插件后重新导出。仅改变外部签名或优化配置时，仍会按新配置重新装配。
+- **Gradle 任务**：业务构建使用本机 Gradle 用户目录的任务缓存，保留离线模式。Gradle 根据任务输入判断能否复用。每次构建使用新的原生工程，Release 仍重新对齐、签名并校验，基座仍重新验证和登记。
+- **完整构建**：若手动替换了编译插件内部文件、改变依赖环境变量等清单之外的输入，请在面板勾选「本次完整构建」。本次跳过导出复用和 Gradle 任务缓存，仍需本机已有的 Maven 依赖。成功后更新导出索引。
+
+在 `reports/build-report.json` 查看 `exportCache.status`（`miss` 首次构建、`changed` 输入变化、`hit` 已复用、`invalid` 缓存不可用、`bypass` 主动跳过）和 `gradleCacheHits`。Gradle 报告的 `taskCache.restored` 列出实际标记为 `FROM-CACHE` 的任务；R8 从缓存恢复时 `r8Executed` 为 false。阶段耗时包含复制与校验。
+
+工作区的 `.uxbuilder-export-<AppID>.json` 只保存索引。删除索引或清理其指向的旧会话，下次将重新导出；失败构建不会替换上一次成功的索引。工作区和 Gradle 缓存包含业务产物，请仅保存在本机可信目录。
 
 ## P17 构建历史与产物管理
 

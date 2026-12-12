@@ -10,6 +10,10 @@ export function readSigningEnvironment(env: NodeJS.ProcessEnv = process.env, ide
   if (missing.length) throw new Error('Release signing requires environment variables: ' + missing.join(', '));
   const keystore = env.UXBUILDER_ANDROID_KEYSTORE!;
   const keyAlias = env.UXBUILDER_ANDROID_KEY_ALIAS!;
+  return validateSigningIdentity(keystore, keyAlias);
+}
+
+export function validateSigningIdentity(keystore: string, keyAlias: string) {
   if (!isAbsolute(keystore)) throw new Error('Signing keystore path must be absolute');
   try {
     const stat = lstatSync(keystore);

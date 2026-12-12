@@ -1,6 +1,6 @@
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { accessSync, constants, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, writeFileSync } from 'node:fs';
+import { accessSync, appendFileSync, constants, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { SdkRegistry } from './sdk/registry.js';
@@ -23,7 +23,8 @@ type GradleOptions = {
   platform?: NodeJS.Platform;
   timeoutMs?: number;
   debugBase?: boolean;
-  business?: { output: string; applicationId: string; iconRoot: string };
+  rebuild?: boolean;
+  business?: { output: string; applicationId: string; iconRoot: string; sourceModules?: Record<string, unknown> };
   optimizationConfig?: string;
   buildType?: 'debug' | 'release';
   signing?: { keystore: string; keyAlias: string };
@@ -215,6 +216,7 @@ export function buildAndroidOffline(options: GradleOptions, registry: SdkVerifie
     output: requireDirectory(options.business.output, 'business Android output'),
     iconRoot: requireDirectory(options.business.iconRoot, 'business icon root'),
     applicationId: options.business.applicationId,
+    sourceModules: options.business.sourceModules,
   } : undefined;
   if (businessInputs) {
     for (const input of [businessInputs.output, businessInputs.iconRoot]) {
@@ -236,6 +238,7 @@ export function buildAndroidOffline(options: GradleOptions, registry: SdkVerifie
   let validation = emptyApkValidation();
   let r8Enabled = false;
   let r8Executed = false;
+  const taskCache = { enabled: !!businessInputs && !options.rebuild, restored: [] as string[] };
   const commands: { name: string; exitCode: number | null; durationMs: number }[] = [];
   const env: NodeJS.ProcessEnv = withoutSigningEnvironment({
     ...process.env,
@@ -266,7 +269,7 @@ export function buildAndroidOffline(options: GradleOptions, registry: SdkVerifie
     writeFileSync(join(reports, 'gradle-build-report.json'), JSON.stringify({
       ...validation, passed: false, buildType, buildKind, ...identity, r8Enabled, r8Executed, resourceShrinkingEnabled: r8Enabled,
       abiFilters: assembly?.optimization?.abiFilters ?? [], ...(assembly ? { businessAssemblyReport: join(assembly.workspace, 'business-report.json') } : {}), sdkVersion: options.sdkVersion, sdkArchiveSha256: sdk.archiveSha256, workspace, project, gradleVersion: sdk.toolchain.gradle,
-      androidSdk, javaHome, gradleUserHome, offline: true, task, commands, failure,
+      androidSdk, javaHome, gradleUserHome, offline: true, task, taskCache, commands, failure,
     }, null, 2));
     throw new Error(failure + '; report: ' + join(reports, 'gradle-build-report.json'));
   }
@@ -316,21 +319,33 @@ export function buildAndroidOffline(options: GradleOptions, registry: SdkVerifie
     if (!new RegExp('Gradle\\s+' + sdk.toolchain.gradle.replace(/\./g, '\\b\\.')).test(gradleVersion)) {
       throw new Error('Cached Gradle executable version does not match SDK wrapper');
     }
+    if (taskCache.enabled) {
+      // Only the isolated SDK copy is modified. Never publish project outputs to a remote cache.
+      appendFileSync(join(project, 'settings.gradle'), '\nbuildCache {\n    local { enabled = true }\n    if (remote != null) remote.enabled = false\n}\n');
+    }
     const buildLog = invoke('gradle-build', gradle.executable,
-      ['--offline', '--no-daemon', '--console=plain', '--stacktrace', task],
+      ['--offline', '--no-daemon', '--console=plain', '--stacktrace',
+        ...(businessInputs ? [taskCache.enabled ? '--build-cache' : '--no-build-cache'] : []), task],
       project, options.timeoutMs ?? 30 * 60_000);
     if (!/BUILD SUCCESSFUL/.test(buildLog)) throw new Error('Gradle did not report BUILD SUCCESSFUL');
-    r8Executed = r8Enabled && new RegExp(':app:minify' + (buildType === 'release' ? 'Release' : 'Debug') + 'WithR8\\b').test(buildLog);
+    const executed = new Set<string>();
+    for (const match of buildLog.matchAll(/^> Task (:[^\s]+)( FROM-CACHE)?[ \t]*\r?$/gm)) {
+      if (match[2]) taskCache.restored.push(match[1]!);
+      else executed.add(match[1]!);
+    }
+    const completed = (name: string) => executed.has(name) || taskCache.restored.includes(name);
+    const r8Task = buildType === 'release' ? ':app:minifyReleaseWithR8' : ':app:minifyDebugWithR8';
+    r8Executed = r8Enabled && executed.has(r8Task);
     if (options.debugBase && r8Enabled) {
-      if (!r8Executed) throw new Error('Missing custom base R8 execution evidence');
+      if (!completed(r8Task)) throw new Error('Missing custom base R8 execution evidence');
       verifyDebugMapping(readFileSync(join(project, 'app/build/outputs/mapping/debug/mapping.txt'), 'utf8'));
     }
     let apk = join(project, 'app', 'build', 'outputs', 'apk', buildType, buildType === 'release' ? 'app-release-unsigned.apk' : 'app-debug.apk');
     requireFile(apk, buildType + ' APK');
     if (signing) {
       // AGP's integrated R8 shrinker converts the shrunk resources instead of running shrinkReleaseRes.
-      const resourcesShrunk = /:app:(?:shrinkReleaseRes|convertShrunkResourcesToBinaryRelease)\b/.test(buildLog);
-      if (r8Enabled && (!r8Executed || !existsSync(join(project, 'app/build/outputs/mapping/release/mapping.txt')) || !resourcesShrunk)) {
+      const resourcesShrunk = completed(':app:shrinkReleaseRes') || completed(':app:convertShrunkResourcesToBinaryRelease');
+      if (r8Enabled && (!completed(r8Task) || !existsSync(join(project, 'app/build/outputs/mapping/release/mapping.txt')) || !resourcesShrunk)) {
         throw new Error('Release R8/resource shrinking execution evidence is missing');
       }
       const artifacts = join(workspace, 'artifacts');
@@ -359,7 +374,7 @@ export function buildAndroidOffline(options: GradleOptions, registry: SdkVerifie
       apkSize: validation.apkSize ?? apkBytes!.length, apkSha256: validation.apkSha256 ?? createHash('sha256').update(apkBytes!).digest('hex'),
       gradleVersion: sdk.toolchain.gradle, agpVersion: sdk.toolchain.agp, kotlinVersion: sdk.toolchain.kotlin,
       jdkVersion: jdk.version, androidCompileSdk: sdk.toolchain.appCompileSdk,
-      androidSdk, javaHome, gradleUserHome, offline: true, task, commands,
+      androidSdk, javaHome, gradleUserHome, offline: true, task, taskCache, commands,
     };
     writeFileSync(join(reports, 'gradle-build-report.json'), JSON.stringify(report, null, 2));
     registry.verify(options.sdkVersion);

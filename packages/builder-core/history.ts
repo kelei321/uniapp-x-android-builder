@@ -1,7 +1,9 @@
 import { lstatSync, readdirSync, realpathSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
-import { checkedWorkspace, type BuildConfig } from './build.js';
-import { adb, installBase, installOnDevice } from './base-install.js';
+import { buildWorkspace, type BuildConfig } from './build.js';
+import { installBase } from './base-install.js';
+import { adb, installOnDevice } from './devices.js';
+import { SdkRegistry } from './sdk/registry.js';
 import { validateApk } from './apk-validation.js';
 import { asObject, readObject } from './jsonc.js';
 
@@ -108,7 +110,7 @@ function treeSize(path: string): number {
 }
 
 export function cleanup(config: BuildConfig, id: string, confirmedBytes?: number) {
-  checkedWorkspace(config);
+  buildWorkspace(config, new SdkRegistry().root);
   const { workspace } = readSession(config, id);
   let dir = join(workspace, 'gradle');
   for (const pattern of [/^p5-[\w-]{6}$/, /^p5-resources-[\w-]{6}$/, /^sdk$/]) {
