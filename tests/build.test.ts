@@ -9,6 +9,7 @@ import { buildBase, buildProject, readBuildConfig } from '../packages/builder-co
 import { compileProject } from '../packages/builder-core/compiler.js';
 import { buildAndroidOffline, preflightAndroidBuild } from '../packages/builder-core/gradle.js';
 import { runCli } from '../packages/cli/commands.js';
+import { perform } from '../packages/hbuilderx/worker.js';
 
 const roots: string[] = [];
 function put(path: string, text: string) { mkdirSync(dirname(path), { recursive: true }); writeFileSync(path, text); }
@@ -65,6 +66,22 @@ function release() {
 afterEach(() => { vi.unstubAllEnvs(); for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }); });
 
 describe('configured source-to-APK builds', () => {
+  it('limits panel requests to registered profiles and rejects stale project selections', () => {
+    const f = release();
+    vi.stubEnv('UXBUILDER_PROFILE_HOME', f.root);
+    expect(runCli(['profile', 'add', 'demo', '--config', f.file], 'test').exitCode).toBe(0);
+    const send = vi.fn();
+    expect(perform({ action: 'list' }, send)).toEqual({ current: null, profiles: [{ name: 'demo', available: true }] });
+    const visible = perform({ action: 'describe', name: 'demo' }, send);
+    expect(visible).toMatchObject({ applicationId: 'example.test', version: '1.2.3', buildType: 'release', project: f.project });
+    expect(JSON.stringify(visible)).not.toMatch(/keystore|keyAlias|secret/);
+    expect(() => perform({ action: 'describe', name: f.file }, send)).toThrow('Invalid profile name');
+    put(f.file, JSON.stringify({ ...f.config, project: './other' }));
+    expect(() => perform({ ...visible, name: 'demo', action: 'build' }, send)).toThrow('配置已变化');
+    expect(send).not.toHaveBeenCalled();
+    expect(existsSync(join(f.root, 'work'))).toBe(false);
+  });
+
   it('strips mixed-case signing settings from the environment used by ADB and build tools', () => {
     expect(withoutSigningEnvironment({ Path: 'tools', uxbuilder_android_store_password: 'store',
       UXBUILDER_ANDROID_key_password: 'key', UXBUILDER_ANDROID_KEYSTORE: 'path', uxbuilder_android_key_alias: 'alias' }))
@@ -133,7 +150,10 @@ describe('configured source-to-APK builds', () => {
     expect(invalid.exitCode).toBe(1); expect(invalid.stderr).not.toContain('never-print-me');
   });
   it('compiles fresh copies on each run and passes only their output/icons to Gradle', () => {
-    const f = fixture(); const first = buildProject(f.file, f.services);
+    const f = fixture();
+    const onStage = vi.fn();
+    const first = buildProject(f.file, { ...f.services, onStage });
+    expect(onStage.mock.calls).toEqual(first.stages.map(stage => [stage.name, first.workspace]));
     expect(readFileSync(first.apkPath!, 'utf8')).toBe('first-source');
     put(join(f.project, 'main.uts'), 'changed-source');
     const second = buildProject(f.file, f.services);

@@ -8,7 +8,7 @@
     "sourceMap": true
   },
   "include": [
-    "packages/**/*.ts"
+    "packages/**/*.ts", "packages/**/*.cts"
   ],
   "exclude": [
     "tests",

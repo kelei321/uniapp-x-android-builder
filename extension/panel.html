@@ -1,0 +1,224 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+:root { color-scheme:light; --bg:#f8faf9; --surface:#fff; --ink:#182b2a; --muted:#596e6c; --line:#d6dfdc; --green:#08755d; --tint:#e1f3eb; --danger:#aa341b }
+@media(prefers-color-scheme:dark) {
+  :root { color-scheme:dark; --bg:#191f24; --surface:#242d32; --ink:#f1f6f5; --muted:#aec1bd; --line:#404b51; --green:#68d5b5; --tint:#163e36; --danger:#ff9e85 }
+}
+* { box-sizing:border-box }
+body { margin:auto; padding:18px; max-width:560px; background:var(--bg); color:var(--ink); font:14px/1.55 "Microsoft YaHei UI",sans-serif }
+header, .row, .actions, .links { display:flex; align-items:center; gap:10px }
+header { margin-bottom:22px }
+svg { width:28px; height:28px; color:var(--green); flex:none }
+h1,h2,p { margin:0 }
+h1 { font-size:17px; flex:1 }
+h2,label { font-weight:600; font-size:14px }
+button,select { color:inherit; font:inherit; min-height:36px; border:1px solid var(--line); background:var(--surface); border-radius:6px; padding:6px 10px; cursor:pointer }
+button:hover:not(:disabled),select:hover:not(:disabled) { border-color:var(--green) }
+:focus-visible { outline:2px solid var(--green); outline-offset:2px }
+:disabled { opacity:.55; cursor:default }
+select { width:100%; margin:7px 0 12px }
+dl { margin:0 0 19px; display:grid; grid-template-columns:auto 1fr; gap:8px 14px; font-size:13px }
+dt { color:var(--muted) }
+dd { margin:0; overflow-wrap:anywhere; font-family:Consolas,"Microsoft YaHei UI",monospace }
+.actions { margin:4px 0 22px; flex-wrap:wrap }
+#start { flex:1; min-width:116px; background:#08755d; color:white; font-weight:600; border-color:transparent }
+#start:hover:not(:disabled) { background:#075f4b }
+#refresh,.links button { border:none; background:none; color:var(--green); padding:4px }
+section { border-top:1px solid var(--line); padding-top:16px }
+#elapsed { color:var(--muted); margin-left:auto; font:13px Consolas,monospace }
+#status { padding:10px 12px; background:var(--tint); color:var(--green); margin-top:10px; border-radius:6px; overflow-wrap:anywhere }
+#status.error { color:var(--danger); background:var(--surface); border-left:3px solid var(--danger); white-space:pre-wrap }
+ol { list-style:none; padding:0; margin:12px 0 }
+li { padding:5px 0; overflow-wrap:anywhere; font-size:13px }
+li::before { content:"✓"; font-weight:bold; color:var(--green); margin-right:8px }
+li.active::before { content:"●" }
+li.bad::before { content:"×"; color:var(--danger) }
+li small { display:block; color:var(--muted); font-size:12px; padding-left:19px }
+[hidden] { display:none!important }
+@media(max-width:310px) {
+  body { padding:12px }
+  header { gap:6px }
+  h1 { font-size:15px }
+  header svg { width:22px }
+  #refresh { font-size:12px }
+  .actions { gap:6px }
+}
+@media(max-width:240px) { header svg { display:none } .actions button { width:100% } }
+</style>
+</head>
+<body>
+<header>
+<svg viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+<path d="M8 9 5 4m19 5 3-5M3 19a13 13 0 0 1 26 0Z" fill="currentColor"/>
+<path d="M10 14h.1M22 14h.1" stroke="var(--surface)" stroke-width="3"/>
+<path d="M6 24h20M10 29h12"/></svg>
+<h1>Android 本地打包</h1><button id="refresh">刷新配置</button>
+</header>
+<label for="profiles">项目配置</label>
+<select id="profiles" disabled></select>
+<div id="settings" hidden>
+<dl><dt>包名</dt><dd id="app"></dd><dt>版本</dt><dd id="version"></dd><dt>SDK</dt><dd id="sdk"></dd><dt>架构</dt><dd id="abi"></dd><dt>R8 缩减</dt><dd id="r8"></dd></dl>
+<label for="mode">构建目标</label>
+<select id="mode"><option value="base">自定义调试基座</option><option value="build">APK</option></select>
+<div class="actions"><button id="check">环境检测</button><button id="start">生成基座</button></div>
+</div>
+<section>
+<div class="row"><h2>运行记录</h2><span id="elapsed"></span></div>
+<p role="status" id="status">正在读取配置…</p>
+<ol id="events"></ol>
+<div class="links"><button id="logs" hidden>查看日志目录</button><button id="output" hidden>打开输出目录</button></div>
+</section>
+<script>
+(() => {
+const $ = id => document.getElementById(id)
+const names = {preflight:'检查构建环境',compile:'HBuilderX 编译源码',gradle:'Gradle 离线构建',artifacts:'收集 APK 和报告','register-base':'登记基座',node:'Node.js',java:'JDK','android-sdk':'Android SDK',hbuilderx:'HBuilderX'}
+let info, action, started, timer, bridge, loading
+function status(text, error=false) {
+  $('status').textContent = text
+  $('status').className = error ? 'error' : ''
+}
+function busy(value) {
+  for (const id of ['profiles','refresh','check','mode','start']) $(id).disabled = value
+  if (!value) $('profiles').disabled = !$('profiles').options.length
+}
+function clearRun() {
+  $('events').textContent = ''
+  $('elapsed').textContent = ''
+  $('logs').hidden = $('output').hidden = true
+}
+function request(kind) {
+  action = kind
+  clearRun()
+  busy(true)
+  if (kind === 'list' || kind === 'describe') {
+    $('settings').hidden = true
+    status('正在读取配置…')
+  } else {
+    started = Date.now()
+    timer = setInterval(() => $('elapsed').textContent = Math.floor((Date.now()-started)/1000) + ' s', 1000)
+    const release = kind === 'build' && info.buildType === 'release'
+    status(kind === 'check' ? '正在检查工具链…' : release ? '正在准备正式签名，请留意 HBuilderX 密码框…' : '正在启动构建…')
+  }
+  if (kind === 'list' || kind === 'describe') {
+    loading = setTimeout(() => {
+      busy(false)
+      status('读取配置超时，请点击「刷新配置」重试。',true)
+    },15000)
+  }
+  bridge.postMessage({action:kind, name:$('profiles').value, project:info && info.project,
+    applicationId:info && info.applicationId, buildType:info && info.buildType})
+}
+function target() {
+  const base = $('mode').value === 'base'
+  const shrink = info.minify === undefined ? !base && info.buildType === 'release' : info.minify
+  $('r8').textContent = shrink ? '开启' : '关闭'
+  $('start').textContent = base ? '生成基座' : info.buildType === 'release' ? '正式打包' : '生成 APK'
+  clearRun()
+  status(base ? '使用 Debug 签名，不会自动安装。' : info.buildType === 'release' ? '缺少签名密码时，HBuilderX 会在正式打包时询问。' : '使用 Debug 签名生成应用。')
+}
+function mark(state) {
+  const last = $('events').lastElementChild
+  if (last && last.className === 'active') last.className = state
+}
+function receive(msg) {
+  clearTimeout(loading)
+  if (msg.stage) {
+    mark('')
+    const item = document.createElement('li')
+    item.textContent = names[msg.stage] || msg.stage
+    item.className = msg.ok === undefined ? 'active' : msg.ok ? '' : 'bad'
+    if (msg.detail) {
+      const detail = document.createElement('small')
+      detail.textContent = msg.detail
+      item.appendChild(detail)
+    }
+    $('events').appendChild(item)
+    if (msg.workspace) {
+      $('logs').hidden = false
+      status(item.textContent + '…')
+    }
+    return
+  }
+  clearInterval(timer)
+  busy(false)
+  mark(msg.error ? 'bad' : '')
+  if (msg.cancelled) {
+    clearRun()
+    return status('已取消正式打包。')
+  }
+  if (msg.error) return status(msg.error,true)
+  const result = msg.result
+  if (action === 'list') {
+    const select = $('profiles')
+    select.textContent = ''
+    for (const p of result.profiles) {
+      const opt = new Option(p.name + (p.available ? '' : '（配置不可用）'),p.name)
+      opt.disabled = !p.available
+      select.add(opt)
+    }
+    const selected = result.profiles.find(p => p.available && p.name === result.current)
+    if (!selected && result.profiles.some(p => p.available)) {
+      select.insertBefore(new Option('请选择配置',''),select.firstChild)
+      select.options[0].disabled = true
+      select.selectedIndex = 0
+      return status('选择项目配置后再开始构建。')
+    }
+    if (!selected) {
+      select.disabled = true
+      return status('请先用 profile add <名称> --config <路径> 登记有效配置，然后刷新。',true)
+    }
+    select.value = selected.name
+    return request('describe')
+  }
+  if (action === 'describe') {
+    info = result
+    $('profiles').title = info.project
+    $('settings').hidden = false
+    $('app').textContent = info.applicationId
+    $('version').textContent = info.version
+    $('sdk').textContent = info.sdkVersion + ' · VDOM'
+    $('abi').textContent = info.abi
+    $('mode').options[1].textContent = info.buildType === 'release' ? '正式应用 · Release' : '调试应用 · Debug'
+    $('mode').value = info.buildType === 'release' ? 'build' : 'base'
+    return target()
+  }
+  if (action === 'check') return status(result.summary)
+  $('elapsed').textContent = ((Date.now()-started)/1000).toFixed(1) + ' s'
+  result.stages.forEach((stage,i) => $('events').children[i].append(' · ' + (stage.durationMs/1000).toFixed(1) + ' s'))
+  status(result.apk.split(/[\\/]/).pop() + ' · ' + (result.size/1048576).toFixed(2) + ' MiB' + (result.validated ? ' · 校验通过' : ''))
+  $('logs').textContent = '查看构建报告'
+  $('output').hidden = false
+}
+// HBuilderX 4.87 injects the bridge after the inline script has already run.
+function connect() {
+  busy(true)
+  status('正在连接 HBuilderX…')
+  const deadline = Date.now() + 10000
+  function ready() {
+    const api = window.hbuilderx
+    if (api && typeof api.onDidReceiveMessage === 'function' && typeof api.postMessage === 'function') {
+      bridge = api
+      bridge.onDidReceiveMessage(receive)
+      return request('list')
+    }
+    if (Date.now() < deadline) return setTimeout(ready,50)
+    $('refresh').disabled = false
+    status('未连接到 HBuilderX，请点击「刷新配置」重试。',true)
+  }
+  ready()
+}
+$('refresh').onclick = () => bridge ? request('list') : connect()
+$('profiles').onchange = () => request('describe')
+$('mode').onchange = target
+$('check').onclick = () => request('check')
+$('start').onclick = () => { $('logs').textContent = '查看日志目录'; request($('mode').value) }
+for (const id of ['logs','output']) $(id).onclick = () => bridge.postMessage({action:id})
+connect()
+})()
+</script>
+</body>
+</html>
