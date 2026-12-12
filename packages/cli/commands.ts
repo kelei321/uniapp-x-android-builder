@@ -1,4 +1,5 @@
 import { ProfileRegistry } from '../builder-core/profiles.js';
+import { auditPermissions } from '../builder-core/permissions.js';
 import { cleanup, compare, history, reinstall } from '../builder-core/history.js';
 import { compileProject } from '../builder-core/compiler.js';
 import { buildAndroidOffline } from '../builder-core/gradle.js';
@@ -21,6 +22,7 @@ Builds (choose one source: --config <path> | --profile <name> | --current):
   base build <source>                       Build a custom Android debug base
   base install <source> [--device <serial>] Install the verified base
   history list <source>                     List completed sessions, newest first
+  permissions [id] <source>                 Audit project or compare it with a built APK
   history compare <from> <to> <source>      Compare two sessions
   history install <id> <source> [--device <serial>]
   history preview <id> <source>             Measure disposable Gradle files
@@ -71,7 +73,9 @@ export function runCli(args: readonly string[], version: string): CliResult {
       else throw new Error('Usage: profile add <name> --config <path> | profile list | profile use <name> | profile remove <name>');
       return { exitCode: 0, stdout: JSON.stringify(result, null, 2) + '\n', stderr: '' };
     }
-    if (args[0] === 'history' || args[0] === 'base' || (args[0] === 'build' && args.length > 1)) {
+    if (args[0] === 'permissions' || args[0] === 'history' || args[0] === 'base' || (args[0] === 'build' && args.length > 1)) {
+      const audit = args[0] === 'permissions';
+      const id = audit && args[1] && !args[1].startsWith('--') ? args[1] : undefined;
       const base = args[0] === 'base';
       const action = args[0] === 'history' ? args[1] : undefined;
       if (args[0] === 'history' && (!action || !['list', 'compare', 'install', 'preview', 'clean'].includes(action))) {
@@ -79,7 +83,7 @@ export function runCli(args: readonly string[], version: string): CliResult {
       }
       const install = (base || !!action) && args[1] === 'install';
       const offset = action === 'list' ? 2 : action === 'compare' || action === 'clean' ? 4 : 3;
-      const source = args.slice(action ? offset : base ? 2 : 1);
+      const source = args.slice(action ? offset : base || id ? 2 : 1);
       let device;
       if (install && source.at(-2) === '--device') {
         device = source.pop();
@@ -90,9 +94,13 @@ export function runCli(args: readonly string[], version: string): CliResult {
       const current = flag === '--current' && source.length === 1;
       const explicit = (flag === '--config' || flag === '--profile') && source.length === 2 && value?.trim() && !value.startsWith('--');
       if ((base && !install && args[1] !== 'build') || (!current && !explicit)) {
-        throw new Error('Usage: build | base build | base install | history with --config <path>, --profile <name> or --current');
+        throw new Error('Usage: build | base build | base install | history | permissions with --config <path>, --profile <name> or --current');
       }
       const path = flag === '--config' ? value! : new ProfileRegistry().config(value);
+      if (audit) {
+        const result = auditPermissions(readBuildConfig(path), id);
+        return { exitCode: 0, stdout: JSON.stringify(result, null, 2) + '\n', stderr: '' };
+      }
       if (action) {
         const config = readBuildConfig(path);
         const id = args[2]!;

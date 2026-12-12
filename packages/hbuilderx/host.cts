@@ -50,7 +50,8 @@ function activate(context: { subscriptions: unknown[] }) {
       return;
     }
     const history = ['history', 'apk', 'report', 'compileLogs', 'gradleLogs', 'preview', 'clean', 'installHistory'].includes(action);
-    if (!history && !['list', 'describe', 'check', 'build', 'base', 'devices', 'installBase', 'installApp'].includes(action)) return;
+    const permissions = ['audit', 'planPermissions', 'applyPermissions', 'restorePermissions'].includes(action);
+    if (!history && !permissions && !['list', 'describe', 'check', 'build', 'base', 'devices', 'installBase', 'installApp'].includes(action)) return;
     if (busy) {
       view.postMessage({ error: '打包任务仍在运行，请稍后刷新' });
       return;
@@ -92,7 +93,7 @@ function activate(context: { subscriptions: unknown[] }) {
           action.endsWith('Logs') ? [file] : ['/select,', file], { windowsHide: true, env: cleanEnv });
       }
       if (data.workspace) workspace = data.workspace;
-      if (data.result?.apk) {
+      if (typeof data.result?.apk === 'string') {
         apk = data.result.apk;
         report = data.result.report;
         if (action === 'build' && message.name && data.result.artifact) {

@@ -27,7 +27,7 @@ function logFolder(workspace: string, stage: 'compile' | 'gradle') {
   if (stat(path)?.isDirectory()) return path;
 }
 
-function readSession(config: BuildConfig, id: string) {
+export function readSession(config: BuildConfig, id: string) {
   const dir = root(config);
   if (!dir || typeof id !== 'string' || !sessionPattern.test(id)) throw new Error('无效的构建编号');
   const workspace = join(dir, id);
