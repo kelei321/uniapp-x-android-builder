@@ -1,3 +1,4 @@
+import { ProfileRegistry } from '../builder-core/profiles.js';
 import { compileProject } from '../builder-core/compiler.js';
 import { buildAndroidOffline } from '../builder-core/gradle.js';
 import { SdkRegistry } from '../builder-core/sdk/registry.js';
@@ -12,7 +13,37 @@ export interface CliResult {
   stderr: string;
 }
 
-const HELP = 'Usage: uxbuilder [--help | --version | build --config <path> | base build --config <path> | base install --config <path> [--device <serial>] | inspect --project <path> | doctor [--hbuilderx <path>] | sdk <import|list|inspect|verify> | compile --project <path> --hbuilderx <path> --workspace <path> | gradle build --sdk-version <version> --android-sdk <path> --java-home <path> --workspace <path> [--build-type <debug|release>] [--business-output <path> --application-id <id> --icon-root <path> [--optimization-config <path>]]]\n\nOptions:\n  -h, --help      Show help\n  -v, --version   Show version\n  --config       Local JSONC profile for a fresh source-to-APK build\n  --build-type   Default: debug; release requires local signing environment\n';
+const HELP = `Usage: uxbuilder <command>
+
+Builds (choose one source: --config <path> | --profile <name> | --current):
+  build <source>                            Build a fresh APK from source
+  base build <source>                       Build a custom Android debug base
+  base install <source> [--device <serial>] Install the verified base
+
+Local profiles:
+  profile add <name> --config <path>         Register a JSONC file by name
+  profile list                              Show registered profiles and current selection
+  profile use <name>                        Select a profile for --current
+  profile remove <name>                     Forget a profile without deleting its file
+
+Examples:
+  uxbuilder build --config project.jsonc
+  uxbuilder base build --profile warehouse
+
+Other commands:
+  inspect --project <path>
+  doctor [--hbuilderx <path>]
+  sdk <import|list|inspect|verify>
+  compile --project <path> --hbuilderx <path> --workspace <path>
+  gradle build --sdk-version <version> --android-sdk <path> --java-home <path> --workspace <path>
+    [--gradle-user-home <path>] [--build-type <debug|release>]
+    [--business-output <path> --application-id <id> --icon-root <path> [--optimization-config <path>]]
+
+Options:
+  -h, --help      Show help
+  -v, --version   Show version
+  --build-type    Default: debug; release requires local signing environment
+`;
 
 export function runCli(args: readonly string[], version: string): CliResult {
   if (args.length === 0 || (args.length === 1 && (args[0] === '--help' || args[0] === '-h'))) {
@@ -22,18 +53,37 @@ export function runCli(args: readonly string[], version: string): CliResult {
     return { exitCode: 0, stdout: `${version}\n`, stderr: '' };
   }
   try {
-    if (args[0] === 'base') {
-      const install = args[1] === 'install';
-      if ((!install && args[1] !== 'build') || args[2] !== '--config' || !args[3]?.trim() || args[3].startsWith('--') ||
-          (args.length !== 4 && !(install && args.length === 6 && args[4] === '--device' && args[5]?.trim() && !args[5].startsWith('-')))) {
-        throw new Error('Usage: base build --config <path> | base install --config <path> [--device <serial>]');
-      }
-      const result = install ? installBase(readBuildConfig(args[3]), args[5]) : buildBase(args[3]);
+    if (args[0] === 'profile') {
+      const registry = new ProfileRegistry();
+      const [, action, name, flag, path] = args;
+      let result;
+      if (action === 'list' && args.length === 2) result = registry.list();
+      else if (action === 'add' && args.length === 5 && name && flag === '--config' && path?.trim() && !path.startsWith('--')) {
+        result = registry.add(name, path);
+      } else if (action === 'use' && args.length === 3 && name) result = registry.use(name);
+      else if (action === 'remove' && args.length === 3 && name) result = registry.remove(name);
+      else throw new Error('Usage: profile add <name> --config <path> | profile list | profile use <name> | profile remove <name>');
       return { exitCode: 0, stdout: JSON.stringify(result, null, 2) + '\n', stderr: '' };
     }
-    if (args[0] === 'build' && args.length > 1) {
-      if (args.length !== 3 || args[1] !== '--config' || !args[2]?.trim() || args[2].startsWith('--')) throw new Error('Usage: build --config <path>');
-      return { exitCode: 0, stdout: JSON.stringify(buildProject(args[2]), null, 2) + '\n', stderr: '' };
+    if (args[0] === 'base' || (args[0] === 'build' && args.length > 1)) {
+      const base = args[0] === 'base';
+      const install = base && args[1] === 'install';
+      const source = args.slice(base ? 2 : 1);
+      let device;
+      if (install && source.at(-2) === '--device') {
+        device = source.pop();
+        source.pop();
+        if (!device?.trim() || device.startsWith('-')) throw new Error('Invalid device serial');
+      }
+      const [flag, value] = source;
+      const current = flag === '--current' && source.length === 1;
+      const explicit = (flag === '--config' || flag === '--profile') && source.length === 2 && value?.trim() && !value.startsWith('--');
+      if ((base && !install && args[1] !== 'build') || (!current && !explicit)) {
+        throw new Error('Usage: build | base build | base install with --config <path>, --profile <name> or --current');
+      }
+      const path = flag === '--config' ? value! : new ProfileRegistry().config(value);
+      const result = install ? installBase(readBuildConfig(path), device) : base ? buildBase(path) : buildProject(path);
+      return { exitCode: 0, stdout: JSON.stringify(result, null, 2) + '\n', stderr: '' };
     }
     if (args[0] === 'gradle' && args[1] === 'build') {
       const values = new Map<string, string>();
