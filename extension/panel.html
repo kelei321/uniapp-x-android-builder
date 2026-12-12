@@ -3,42 +3,39 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="panel.css">
 <style>
-:root { color-scheme:light; --bg:#f8faf9; --surface:#fff; --ink:#182b2a; --muted:#596e6c; --line:#d6dfdc; --green:#08755d; --tint:#e1f3eb; --danger:#aa341b }
-@media(prefers-color-scheme:dark) {
-  :root { color-scheme:dark; --bg:#191f24; --surface:#242d32; --ink:#f1f6f5; --muted:#aec1bd; --line:#404b51; --green:#68d5b5; --tint:#163e36; --danger:#ff9e85 }
-}
-* { box-sizing:border-box }
-body { margin:auto; padding:18px; max-width:560px; background:var(--bg); color:var(--ink); font:14px/1.55 "Microsoft YaHei UI",sans-serif }
-header, .row, .actions, .links { display:flex; align-items:center; gap:10px }
-header { margin-bottom:22px }
-svg { width:28px; height:28px; color:var(--green); flex:none }
-h1,h2,p { margin:0 }
-h1 { font-size:17px; flex:1 }
-h2,label { font-weight:600; font-size:14px }
-button,select { color:inherit; font:inherit; min-height:36px; border:1px solid var(--line); background:var(--surface); border-radius:6px; padding:6px 10px; cursor:pointer }
-button:hover:not(:disabled),select:hover:not(:disabled) { border-color:var(--green) }
-:focus-visible { outline:2px solid var(--green); outline-offset:2px }
-:disabled { opacity:.55; cursor:default }
-select { width:100%; margin:7px 0 12px }
-dl { margin:0 0 19px; display:grid; grid-template-columns:auto 1fr; gap:8px 14px; font-size:13px }
-dt { color:var(--muted) }
-dd { margin:0; overflow-wrap:anywhere; font-family:Consolas,"Microsoft YaHei UI",monospace }
-.actions { margin:4px 0 22px; flex-wrap:wrap }
-.rebuild { display:flex; align-items:center; gap:7px; margin:0 0 14px; font-size:13px; font-weight:400; cursor:pointer }
-.rebuild input { margin:0; width:16px; height:16px; accent-color:#08755d }
-#start { flex:1; min-width:116px; background:#08755d; color:white; font-weight:600; border-color:transparent }
-#start:hover:not(:disabled) { background:#075f4b }
-#refresh,#scan,.links button { border:none; background:none; color:var(--green); padding:4px }
+#identity .row { flex-wrap:wrap; gap:4px 10px }
+#app { flex:1; min-width:110px; font:600 14px/1.45 Consolas,"Microsoft YaHei UI",monospace }
+#version { color:var(--green); font-weight:600 }
+#identity dl { border-top:1px solid var(--line); margin-top:10px; padding-top:10px }
+#identity summary { margin-top:8px; color:var(--muted); font-size:13px }
+#identity summary:hover { color:var(--green) }
+#destination { white-space:pre-line; font:13px/1.55 Consolas,"Microsoft YaHei UI",monospace; margin-top:6px }
+#mode { min-width:0; border:0; margin:16px 0 0; padding:0 }
+#mode legend { padding:0; font-weight:600 }
+.targets { display:grid; grid-template-columns:1fr 1fr; gap:8px; margin:8px 0 12px }
+.targets label { position:relative; cursor:pointer; text-align:center }
+.targets input { position:absolute; opacity:0; width:1px; height:1px }
+.targets span { display:block; padding:9px 2px; background:var(--surface); border-radius:8px; border:1px solid var(--line); font-weight:400 }
+.targets :checked + span { background:var(--tint); color:var(--green); border-color:var(--green); font-weight:600 }
+.targets :focus-visible + span { outline:2px solid var(--green); outline-offset:2px }
+#mode:disabled { opacity:1 }
+#mode:disabled label { cursor:default; opacity:.6 }
+.rebuild { display:flex; align-items:center; gap:7px; font-size:13px; font-weight:400; cursor:pointer }
+#settings .actions { margin:14px 0 16px }
+#result { scroll-margin-top:58px }
+#result ol:empty { display:none }
+#views[hidden] + #run { margin-top:16px }
+#check { min-height:40px }
 #scan { margin-left:auto }
-#device { margin:4px 0 10px; min-width:0 }
+#devices { margin-top:16px; border-top:1px solid var(--line); padding-top:10px }
+#device { margin:4px 0 10px }
 #install { width:100%; color:var(--green); font-weight:600 }
 #deviceStatus { margin:8px 0 16px; overflow-wrap:anywhere; color:var(--muted); font-size:13px; white-space:pre-wrap }
 #deviceStatus.error { color:var(--danger) }
 #deviceStatus.success { color:var(--green) }
-section { border-top:1px solid var(--line); padding-top:16px }
-#archive { margin-top:16px }
-#permissions { margin-top:16px; overflow-wrap:anywhere }
+#permissions { overflow-wrap:anywhere; scroll-margin-top:55px }
 #permissions h2 { margin-right:auto }
 #permissions .row { flex-wrap:wrap }
 #permissions .actions { margin:10px 0 }
@@ -51,7 +48,6 @@ section { border-top:1px solid var(--line); padding-top:16px }
 #permissions input { accent-color:var(--green) }
 #permissionPlan { background:var(--tint); color:var(--ink); padding:10px; border-radius:6px }
 #archive .row { justify-content:space-between }
-#archive .links { flex-wrap:wrap; gap:4px 12px }
 #archive .actions { margin:8px 0 }
 #archive label { font-weight:400; color:var(--muted) }
 #archive table { width:100%; table-layout:fixed; border-collapse:collapse; font-size:13px; margin-bottom:8px }
@@ -73,16 +69,10 @@ li::before { content:"✓"; font-weight:bold; color:var(--green); margin-right:8
 li.active::before { content:"●" }
 li.bad::before { content:"×"; color:var(--danger) }
 li small { display:block; color:var(--muted); font-size:12px; padding-left:19px }
-[hidden] { display:none!important }
-@media(max-width:310px) {
-  body { padding:12px }
-  header { gap:6px }
-  h1 { font-size:15px }
-  header svg { width:22px }
-  #refresh { font-size:12px }
-  .actions { gap:6px }
+@media(max-width:270px) {
+  .targets { grid-template-columns:1fr }
+  #archive .row { flex-wrap:wrap }
 }
-@media(max-width:240px) { header svg { display:none } .actions button { width:100% } }
 </style>
 </head>
 <body>
@@ -91,24 +81,33 @@ li small { display:block; color:var(--muted); font-size:12px; padding-left:19px 
 <path d="M8 9 5 4m19 5 3-5M3 19a13 13 0 0 1 26 0Z" fill="currentColor"/>
 <path d="M10 14h.1M22 14h.1" stroke="var(--surface)" stroke-width="3"/>
 <path d="M6 24h20M10 29h12"/></svg>
-<h1>Android 本地打包</h1><button id="refresh">刷新配置</button>
+<h1>Android 本地打包</h1><button class="plain" id="refresh">刷新配置</button>
 </header>
 <label for="profiles">项目配置</label>
 <select id="profiles" disabled></select>
+<nav id="views" aria-label="打包工具" hidden>
+<button id="buildView" aria-controls="run" aria-pressed="true">打包</button>
+<button id="historyView" aria-controls="archive" aria-pressed="false">构建历史</button>
+<button id="auditView" aria-controls="permissions" aria-pressed="false">权限审计</button>
+</nav>
+<main id="run">
 <div id="settings" hidden>
-<dl><dt>包名</dt><dd id="app"></dd><dt>版本</dt><dd id="version"></dd><dt>SDK</dt><dd id="sdk"></dd><dt>架构</dt><dd id="abi"></dd><dt>R8 缩减</dt><dd id="r8"></dd></dl>
-<label for="mode">构建目标</label>
-<select id="mode"><option value="base">自定义调试基座</option><option value="build">APK</option></select>
-<label class="rebuild"><input id="rebuild" type="checkbox">本次完整构建（不读取构建缓存）</label>
-<div class="actions"><button id="check">环境检测</button><button id="start">生成基座</button></div>
-<section>
-<div class="row"><label for="device">安装设备</label><button id="scan">刷新设备</button></div>
-<select id="device" disabled></select>
-<button id="install" disabled>安装调试基座</button>
-<p role="status" id="deviceStatus"></p>
+<section id="identity" class="card">
+<div class="row"><h2 id="app"></h2><span id="version"></span></div>
+<dl><dt>SDK</dt><dd id="sdk"></dd><dt>架构</dt><dd id="abi"></dd><dt>R8 缩减</dt><dd id="r8"></dd></dl>
+<details id="paths"><summary>项目与输出目录</summary><div id="destination"></div></details>
 </section>
+<fieldset id="mode">
+<legend>构建目标</legend>
+<div class="targets">
+<label><input type="radio" name="target" id="base" value="base"><span>自定义调试基座</span></label>
+<label><input type="radio" name="target" id="build" value="build"><span id="appTarget"></span></label>
 </div>
-<section>
+</fieldset>
+<label class="rebuild"><input id="rebuild" type="checkbox">本次完整构建（不读取构建缓存）</label>
+<div class="actions"><button id="check">环境检测</button><button class="primary" id="start">生成基座</button></div>
+</div>
+<section class="card" id="result">
 <div class="row"><h2>运行记录</h2><span id="elapsed"></span></div>
 <p role="status" id="status">正在读取配置…</p>
 <div id="failure" hidden>
@@ -119,8 +118,15 @@ li small { display:block; color:var(--muted); font-size:12px; padding-left:19px 
 <p role="status" id="deliveryStatus" hidden></p>
 <div class="links"><button id="logs" hidden>查看日志目录</button><button id="output" hidden>定位原始 APK</button><button id="delivery" hidden>定位交付副本</button></div>
 </section>
+<section id="devices" hidden>
+<div class="row"><label for="device">安装设备</label><button class="plain" id="scan">刷新设备</button></div>
+<select id="device" disabled></select>
+<button id="install" disabled>安装调试基座</button>
+<p role="status" id="deviceStatus"></p>
+</section>
+</main>
 <section id="archive" hidden>
-<div class="row"><h2>构建历史</h2><button id="load">查看历史</button></div>
+<div class="row"><h2>历史对比</h2><button class="plain" id="load">刷新历史</button></div>
 <div id="records" hidden>
 <label for="session">当前记录</label><select id="session"></select>
 <label for="baseline">对比基准</label><select id="baseline"></select>
@@ -135,7 +141,7 @@ li small { display:block; color:var(--muted); font-size:12px; padding-left:19px 
 </div>
 </section>
 <section id="permissions" hidden>
-<div class="row"><h2>权限审计</h2><button id="audit">扫描当前项目</button></div>
+<div class="row"><h2>权限来源</h2><button id="audit">扫描当前项目</button></div>
 <p id="permissionStatus" role="status">在构建历史中选择 APK，可核对最终权限。</p>
 <div id="permissionRows"></div>
 <p id="permissionPlan" hidden></p>
@@ -151,12 +157,26 @@ const $ = id => document.getElementById(id)
 const names = {preflight:'检查构建环境',compile:'HBuilderX 编译源码',gradle:'Gradle 离线构建',artifacts:'收集 APK 和报告','register-base':'登记基座',node:'Node.js',java:'JDK','android-sdk':'Android SDK',hbuilderx:'HBuilderX'}
 let info, action, started, timer, bridge, loading
 let devices = [], hasApp = false
+function showView(id) {
+  for (const key of ['buildView','historyView','auditView']) {
+    const button = $(key)
+    button.setAttribute('aria-pressed',String(key === id))
+    $(button.getAttribute('aria-controls')).hidden = key !== id
+  }
+  if (!$('confirm').hidden) {
+    $('confirm').hidden = true
+    note('')
+  }
+  window.scrollTo(0,0)
+  if (id === 'historyView' && $('records').hidden) sendHistory('history')
+}
+for (const id of ['buildView','historyView','auditView']) $(id).onclick = () => showView(id)
 function deviceStatus(text, state='') {
   $('deviceStatus').textContent = text
   $('deviceStatus').className = state
 }
 function updateInstall() {
-  const base = $('mode').value === 'base'
+  const base = $('base').checked
   const ready = devices.filter(d => d.state === 'device')
   const available = base ? info.hasBase : hasApp
   $('device').disabled = !devices.length
@@ -193,7 +213,7 @@ function status(text, error=false) {
 }
 function busy(value) {
   for (const id of ['audit','auditApk','planPermissions','applyPermissions','restorePermissions']) $(id).disabled = value
-  for (const id of ['profiles','refresh','check','mode','start','scan','rebuild']) $(id).disabled = value
+  for (const id of ['profiles','refresh','check','mode','start','scan','rebuild','buildView','historyView','auditView']) $(id).disabled = value
   for (const id of ['load','session','baseline','diagnose','apk','exportApk','report','compileLogs','gradleLogs','historyDevices',
     'preview','historyDevice','installHistory','remove','cancel']) $(id).disabled = value
   if (value) $('device').disabled = $('install').disabled = true
@@ -211,13 +231,14 @@ function request(kind) {
   if (['list','describe','build','base'].includes(kind)) {
     resetAudit()
     if (kind === 'list' || kind === 'describe') {
-      $('permissions').hidden = true
+      if (info) showView('buildView')
+      $('views').hidden = $('devices').hidden = true
+      $('paths').open = false
       backup = undefined
       $('restorePermissions').hidden = true
     }
-    $('archive').hidden = $('records').hidden = $('confirm').hidden = true
+    $('records').hidden = $('confirm').hidden = true
     $('notice').textContent = ''
-    $('load').textContent = '查看历史'
   }
   if (!$('confirm').hidden) {
     $('confirm').hidden = true
@@ -238,6 +259,7 @@ function request(kind) {
     timer = setInterval(() => $('elapsed').textContent = Math.floor((Date.now()-started)/1000) + ' s', 1000)
     const release = kind === 'build' && info.buildType === 'release'
     status(kind === 'check' ? '正在检查工具链…' : release ? '正在准备正式签名，请留意 HBuilderX 密码框…' : '正在启动构建…')
+    $('result').scrollIntoView({block:'nearest'})
   }
   if (kind === 'list' || kind === 'describe') {
     loading = setTimeout(() => {
@@ -250,7 +272,7 @@ function request(kind) {
     applicationId:info && info.applicationId, rebuild:$('rebuild').checked, buildType:info && info.buildType})
 }
 function target() {
-  const base = $('mode').value === 'base'
+  const base = $('base').checked
   const shrink = info.minify === undefined ? !base && info.buildType === 'release' : info.minify
   $('r8').textContent = shrink ? '开启' : '关闭'
   $('start').textContent = base ? '生成基座' : info.buildType === 'release' ? '正式打包' : '生成 APK'
@@ -285,7 +307,6 @@ function receive(msg) {
   }
   clearInterval(timer)
   busy(false)
-  if (info && !$('settings').hidden) $('archive').hidden = false
   if (action === 'devices' || action === 'installApp' || action === 'installBase') {
     if (msg.error) {
       if (action === 'devices') showDevices([])
@@ -328,7 +349,7 @@ function receive(msg) {
     }
     if (!selected) {
       select.disabled = true
-      return status('请先用 profile add <名称> --config <路径> 登记有效配置，然后刷新。',true)
+      return status('请在「Android 配置管理」新建或修复配置，然后点击「刷新配置」。',true)
     }
     select.value = selected.name
     return request('describe')
@@ -340,14 +361,14 @@ function receive(msg) {
     showDevices([])
     $('profiles').title = info.project
     $('settings').hidden = false
-    $('permissions').hidden = false
-    $('archive').hidden = false
+    $('views').hidden = $('devices').hidden = false
+    $('destination').textContent = '项目：'+info.project+'\nAPK 副本：'+(info.outputDir || '未设置，仅保留原始 APK')
     $('app').textContent = info.applicationId
-    $('version').textContent = info.version
+    $('version').textContent = 'v'+info.version
     $('sdk').textContent = info.sdkVersion + ' · VDOM'
     $('abi').textContent = info.abi
-    $('mode').options[1].textContent = info.buildType === 'release' ? '正式应用 · Release' : '调试应用 · Debug'
-    $('mode').value = info.buildType === 'release' ? 'build' : 'base'
+    $('appTarget').textContent = info.buildType === 'release' ? 'Release 应用' : 'Debug 应用'
+    $(info.buildType === 'release' ? 'build' : 'base').checked = true
     target()
     return request('devices')
   }
@@ -444,8 +465,8 @@ function historyResult(msg) {
   if (action === 'exportApk') return note('已导出：'+r.reveal)
   if (action === 'history') {
     entries = r.entries
+    if (auditId && auditId !== entries[0]?.id) resetAudit()
     $('records').hidden = !entries.length
-    $('load').textContent = '刷新历史'
     if (!entries.length) return note('当前工作区暂无此包名的构建记录。')
     $('session').textContent = $('baseline').textContent = ''
     $('baseline').add(new Option('不对比',''))
@@ -506,6 +527,7 @@ function resetAudit() {
 }
 function sendAudit(op, id) {
   if (op === 'audit') {
+    if (id) showView('auditView')
     resetAudit()
     auditId = id
   }
@@ -616,9 +638,9 @@ $('profiles').onchange = () => request('describe')
 $('mode').onchange = target
 $('device').onchange = updateInstall
 $('scan').onclick = () => request('devices')
-$('install').onclick = () => request($('mode').value === 'base' ? 'installBase' : 'installApp')
+$('install').onclick = () => request($('base').checked ? 'installBase' : 'installApp')
 $('check').onclick = () => request('check')
-$('start').onclick = () => { $('logs').textContent = '查看日志目录'; request($('mode').value) }
+$('start').onclick = () => { $('logs').textContent = '查看日志目录'; request($('base').checked ? 'base' : 'build') }
 for (const id of ['logs','output','delivery']) $(id).onclick = () => bridge.postMessage({action:id})
 connect()
 })()

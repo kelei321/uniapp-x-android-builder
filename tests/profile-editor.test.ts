@@ -39,6 +39,7 @@ it('saves, reopens and clears an optional delivery directory', () => {
   registry.save('demo', { config: { ...config(), outputDir } });
   const saved = editProfile(registry.config('demo'));
   expect(saved.config.outputDir).toBe(outputDir);
+  expect(manage({ action: 'list' })).toMatchObject({ profiles: [{ workspace: config().workspace, outputDir }] });
   expect(perform({ action: 'describe', name: 'demo' }, vi.fn())).toMatchObject({ outputDir });
   registry.save('demo', { config: config() }, saved.revision);
   expect(readBuildConfig(registry.config('demo')).outputDir).toBeUndefined();
