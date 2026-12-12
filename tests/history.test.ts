@@ -4,7 +4,7 @@ import { dirname, join } from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
 import { emptyApkValidation } from '../packages/builder-core/apk-validation.js';
 import { readBuildConfig } from '../packages/builder-core/build.js';
-import { cleanup, exportSession, history, locate, reinstall } from '../packages/builder-core/history.js';
+import { cleanup, diagnoseSession, exportSession, history, locate, reinstall } from '../packages/builder-core/history.js';
 import { runCli } from '../packages/cli/commands.js';
 
 const roots: string[] = [];
@@ -50,6 +50,53 @@ it('reads successful and failed sessions without trusting foreign or malformed r
   expect(JSON.parse(result.stdout)).toMatchObject({ before: { size: 3 }, after: { failedStage: 'compile' }, durationDeltaMs: 0 });
   expect(() => locate(config, 'p9-abcdef', 'apk')).toThrow();
   expect(() => cleanup(config, '../p9-123456', 4)).toThrow();
+});
+
+it.each([
+  ['preflight', 'Release signing requires environment variables: UXBUILDER_ANDROID_STORE_PASSWORD', 'SIGNING_ENV', 'UXBUILDER_ANDROID_STORE_PASSWORD'],
+  ['preflight', 'Missing or invalid Gradle offline dependency cache: private', 'GRADLE_CACHE', 'modules-2'],
+  ['preflight', 'Missing or invalid JDK: private', 'JDK', 'javaHome'],
+  ['preflight', 'Missing or invalid Android SDK platform: private', 'ANDROID_SDK', 'android-34'],
+  ['compile', 'EPERM: operation not permitted, rename private', 'FILE_ACCESS', '占用'],
+  ['gradle', 'GRADLE_OFFLINE_DEPENDENCY_MISSING: gradle-build failed', 'OFFLINE_DEPENDENCY', 'offline mode'],
+  ['gradle', 'Release APK validation failed: private', 'APK_VALIDATION', 'apk-validation-report.json'],
+])('diagnoses older %s reports: %s', (stage, failure, code, advice) => {
+  const { file, id, data, report } = fixture();
+  put(report, JSON.stringify({ ...data, passed: false, failedStage: stage, failure }));
+  const result = runCli(['history', 'diagnose', id, '--config', file], '1');
+  expect(JSON.parse(result.stdout)).toMatchObject({ id, stage, code, source: 'build-report.json', advice: expect.stringContaining(advice) });
+  expect(result.stdout).not.toContain('private');
+});
+
+it('reads only the failing stage’s local log tail and does not echo arbitrary log text', () => {
+  const { config, id, data, report } = fixture();
+  expect(() => diagnoseSession(config, id)).toThrow('失败');
+  const logs = join(data.workspace, 'gradle/p5-123456/reports');
+  put(join(logs, 'gradle-build.stderr.log'), 'Duplicate class private.name');
+  const failure = { ...data, passed: false, failedStage: 'compile', failure: 'ANDROID_COMPILE_FAILED' };
+  put(report, JSON.stringify(failure));
+  expect(diagnoseSession(config, id).code).toBe('UNKNOWN');
+  const dir = join(data.workspace, 'compile/p3-123456/reports');
+  put(join(dir, 'compile.stdout.log'), 'ENOSPC' + ' '.repeat(300000) + 'EPERM: private path');
+  const result = diagnoseSession(config, id);
+  expect(result).toMatchObject({ code: 'FILE_ACCESS', source: 'compile.stdout.log' });
+  expect(JSON.stringify(result)).not.toContain('private');
+  put(report, JSON.stringify({ ...failure, failedStage: 'gradle', failure: 'gradle-build: process exited with code 1' }));
+  expect(diagnoseSession(config, id)).toMatchObject({ code: 'DUPLICATE_CLASS', source: 'gradle-build.stderr.log' });
+  expect(() => diagnoseSession({ ...config, applicationId: 'other.app' }, id)).toThrow('配置不符');
+  expect(() => diagnoseSession(config, '../' + id)).toThrow('编号');
+});
+
+it('ignores redirected logs and fabricated report pointers', () => {
+  const { config, id, data, report } = fixture();
+  const outside = join(config.workspace, 'outside');
+  put(join(outside, 'compile.stderr.log'), 'ENOSPC');
+  const dir = join(data.workspace, 'compile/p3-123456');
+  mkdirSync(dir, { recursive: true });
+  symlinkSync(outside, join(dir, 'reports'), 'junction');
+  put(report, JSON.stringify({ ...data, passed: false, failedStage: 'compile', compileReport: outside,
+    diagnosis: { code: 'FAKE' }, failure: 'ANDROID_COMPILE_FAILED; reports: ' + outside }));
+  expect(diagnoseSession(config, id).code).toBe('UNKNOWN');
 });
 
 it('refuses missing or substituted APKs and output paths inside protected directories', () => {

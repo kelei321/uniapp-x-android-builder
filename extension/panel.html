@@ -57,6 +57,10 @@ section { border-top:1px solid var(--line); padding-top:16px }
 #archive table { width:100%; table-layout:fixed; border-collapse:collapse; font-size:13px; margin-bottom:8px }
 #archive th,#archive td { text-align:right; overflow-wrap:anywhere; padding:6px 0; border-bottom:1px solid var(--line); font-variant-numeric:tabular-nums }
 #archive th:first-child { text-align:left; width:26%; color:var(--muted); font-weight:400 }
+#notice,#advice { white-space:pre-line; overflow-wrap:anywhere }
+#advice { margin:8px 0 }
+#failure summary { cursor:pointer; color:var(--green) }
+#detail { color:var(--muted); white-space:pre-wrap; overflow-wrap:anywhere; font-size:13px }
 #deliveryStatus,#notice { color:var(--muted); overflow-wrap:anywhere }
 #deliveryStatus.error,#notice.error,#remove { color:var(--danger) }
 #confirm { background:var(--tint); padding:12px; margin-top:8px; border-radius:6px }
@@ -107,6 +111,10 @@ li small { display:block; color:var(--muted); font-size:12px; padding-left:19px 
 <section>
 <div class="row"><h2>运行记录</h2><span id="elapsed"></span></div>
 <p role="status" id="status">正在读取配置…</p>
+<div id="failure" hidden>
+<p id="advice"></p>
+<details id="original"><summary>原始错误</summary><p id="detail"></p></details>
+</div>
 <ol id="events"></ol>
 <p role="status" id="deliveryStatus" hidden></p>
 <div class="links"><button id="logs" hidden>查看日志目录</button><button id="output" hidden>定位原始 APK</button><button id="delivery" hidden>定位交付副本</button></div>
@@ -117,7 +125,7 @@ li small { display:block; color:var(--muted); font-size:12px; padding-left:19px 
 <label for="session">当前记录</label><select id="session"></select>
 <label for="baseline">对比基准</label><select id="baseline"></select>
 <table aria-label="版本对比"><thead><tr><th>指标</th><th>当前</th><th id="prev">基准</th></tr></thead><tbody id="metrics"></tbody></table>
-<div class="links"><button id="apk">定位 APK</button><button id="exportApk">导出 APK</button><button id="auditApk">核对 APK 权限</button><button id="report">构建报告</button><button id="compileLogs">编译日志</button><button id="gradleLogs">Gradle 日志</button></div>
+<div class="links"><button id="diagnose">诊断失败原因</button><button id="apk">定位 APK</button><button id="exportApk">导出 APK</button><button id="auditApk">核对 APK 权限</button><button id="report">构建报告</button><button id="compileLogs">编译日志</button><button id="gradleLogs">Gradle 日志</button></div>
 <div class="actions"><button id="historyDevices">重新安装…</button><button id="preview">清理临时文件…</button></div>
 </div>
 <p role="status" id="notice"></p>
@@ -186,13 +194,15 @@ function status(text, error=false) {
 function busy(value) {
   for (const id of ['audit','auditApk','planPermissions','applyPermissions','restorePermissions']) $(id).disabled = value
   for (const id of ['profiles','refresh','check','mode','start','scan','rebuild']) $(id).disabled = value
-  for (const id of ['load','session','baseline','apk','exportApk','report','compileLogs','gradleLogs','historyDevices',
+  for (const id of ['load','session','baseline','diagnose','apk','exportApk','report','compileLogs','gradleLogs','historyDevices',
     'preview','historyDevice','installHistory','remove','cancel']) $(id).disabled = value
   if (value) $('device').disabled = $('install').disabled = true
   else if (info) updateInstall()
   if (!value) $('profiles').disabled = !$('profiles').options.length
 }
 function clearRun() {
+  $('failure').hidden = true
+  $('original').open = false
   $('events').textContent = ''
   $('elapsed').textContent = ''
   $('logs').hidden = $('output').hidden = $('delivery').hidden = $('deliveryStatus').hidden = true
@@ -291,6 +301,13 @@ function receive(msg) {
   if (msg.cancelled) {
     clearRun()
     return status('已取消正式打包。')
+  }
+  if (msg.diagnosis) {
+    $('failure').hidden = false
+    $('advice').textContent = msg.diagnosis.advice
+    $('original').querySelector('summary').textContent = '原始错误 · 诊断依据：'+msg.diagnosis.source
+    $('detail').textContent = msg.error
+    return status(msg.diagnosis.title,true)
   }
   if (msg.error) return status(msg.error,true)
   const result = msg.result
@@ -405,9 +422,10 @@ function showComparison() {
   row('编号',x=>x.id)
   row('版本',x=>x.version || '—')
   row('版本号',x=>x.code ?? '—')
-  row('结果',x=>!x.passed ? '失败 · '+x.failedStage : !x.apkPath ? '产物缺失' : x.validated ? '校验通过' : '构建成功')
+  row('结果',x=>!x.passed ? (names[x.failedStage] || x.failedStage || '构建')+'失败' : !x.apkPath ? '产物缺失' : x.validated ? '校验通过' : '构建成功')
   row('大小',x=>x.size ? mib(x.size) : '—')
   row('耗时',x=>(x.durationMs/1000).toFixed(1)+' 秒')
+  $('diagnose').hidden = e.passed
   $('apk').hidden = !e.apkPath
   $('exportApk').hidden = !e.apkPath || !e.checksum || !info.outputDir
   $('exportApk').title = info.outputDir || ''
@@ -422,6 +440,7 @@ function historyResult(msg) {
   busy(false)
   if (msg.error) return note(msg.error,true)
   const r = msg.result
+  if (action === 'diagnose') return note(r.title+' · '+r.source+'\n'+r.advice)
   if (action === 'exportApk') return note('已导出：'+r.reveal)
   if (action === 'history') {
     entries = r.entries
@@ -469,7 +488,7 @@ $('session').onchange = () => {
   if (auditId) resetAudit()
   showComparison()
 }
-for (const id of ['apk','exportApk','report','compileLogs','gradleLogs','preview','installHistory']) $(id).onclick = () => sendHistory(id)
+for (const id of ['diagnose','apk','exportApk','report','compileLogs','gradleLogs','preview','installHistory']) $(id).onclick = () => sendHistory(id)
 $('historyDevices').onclick = () => sendHistory('devices')
 $('historyDevice').onchange = () => { $('installHistory').disabled = !$('historyDevice').value }
 $('remove').onclick = () => sendHistory('clean')

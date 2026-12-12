@@ -38,7 +38,7 @@ node dist/cli/index.js build --profile shop
 node dist/cli/index.js history list --profile shop
 ```
 
-构建成功后，打开输出 JSON 中的 `apkPath`。如果失败，先查看 `reports/build-report.json` 的 `failedStage` 和 `failure`；尚未创建会话时直接查看终端错误。
+构建成功后，打开输出 JSON 中的 `apkPath`。如果失败，先按[构建诊断](#p21-构建诊断)提示排查；尚未创建会话时直接查看终端错误。
 
 | 接下来要做什么 | 使用说明 |
 | --- | --- |
@@ -450,3 +450,17 @@ node dist/cli/index.js history export p9-ABC123 --profile shop
 ```
 
 重新导出使用当前配置，返回副本的 `path`，无需重新编译。原始 APK 缺失或内容已变化时会拒绝导出。
+
+## P21 构建诊断
+
+应用或基座构建失败后，打包面板和 CLI 会在原始错误前显示排查建议。比如看到「Gradle 发行版不可用」，先检查 `gradleUserHome` 下的 `wrapper/dists`；看到「离线依赖未命中」，则从 Gradle 日志找到缺失的 Maven 坐标和版本。
+
+要排查旧记录，在「Android 本地打包 → 查看历史」选中失败会话，点「诊断失败原因」。也可以使用 `history list` 中的会话编号：
+
+```powershell
+node dist/cli/index.js history diagnose p9-ABC123 --profile shop
+```
+
+新会话的 `reports/build-report.json` 保留 `failedStage` 和 `failure`，并在 `diagnosis` 中记录分类（`code`）、摘要（`title`）、建议（`advice`）和依据文件（`source`）。历史诊断按当前规则重新分析，不写回报告，也不触发构建。
+
+诊断优先使用报告。编译或 Gradle 阶段的错误若无法直接归类，再检查该阶段主命令的标准错误和标准输出日志，每个文件最多读取末尾 256 KiB。建议基于已识别的错误特征；结果为 `UNKNOWN` 时，请打开对应日志或构建报告查找首条错误。

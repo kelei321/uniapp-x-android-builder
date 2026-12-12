@@ -50,7 +50,7 @@ function activate(context: { subscriptions: unknown[] }) {
         target === workspace ? [target] : ['/select,', target], { windowsHide: true, env: cleanEnv });
       return;
     }
-    const history = ['history', 'exportApk', 'apk', 'report', 'compileLogs', 'gradleLogs', 'preview', 'clean', 'installHistory'].includes(action);
+    const history = ['history', 'diagnose', 'exportApk', 'apk', 'report', 'compileLogs', 'gradleLogs', 'preview', 'clean', 'installHistory'].includes(action);
     const permissions = ['audit', 'planPermissions', 'applyPermissions', 'restorePermissions'].includes(action);
     if (!history && !permissions && !['list', 'describe', 'check', 'build', 'base', 'devices', 'installBase', 'installApp'].includes(action)) return;
     if (busy) {
