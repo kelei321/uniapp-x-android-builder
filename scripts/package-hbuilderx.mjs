@@ -1,4 +1,4 @@
-import { copyFileSync, mkdirSync, readdirSync, writeFileSync } from 'node:fs';
+import { copyFileSync, cpSync, mkdirSync, readdirSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 
 // Only ship modules from the current source tree, not stale output from another branch.
@@ -21,6 +21,12 @@ function bundle(folder, source, prefix) {
   copyFileSync(join('dist/hbuilderx', prefix + 'host.cjs'), join(plugin, 'extension.js'));
   copyFileSync(join('dist/hbuilderx', prefix + 'worker.js'), join(runtime, 'hbuilderx/worker.js'));
   copyCore(runtime);
+  if (folder === 'uxbuilder-android') {
+    const parser = 'node_modules/jsonc-parser';
+    const dest = join(runtime, parser);
+    cpSync(join(parser, 'lib/umd'), join(dest, 'lib/umd'), { recursive: true });
+    for (const name of ['package.json', 'LICENSE.md']) copyFileSync(join(parser, name), join(dest, name));
+  }
   writeFileSync(join(runtime, 'package.json'), JSON.stringify({ type: 'module', node: process.execPath }));
 }
 

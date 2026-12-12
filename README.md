@@ -47,6 +47,7 @@ node dist/cli/index.js history list --profile shop
 | 在手机上调试 UTS 插件 | [自定义调试基座](#p10-自定义调试基座android-vdom-487) |
 | 切换项目、使用图形界面 | [多项目配置](#p11-多项目配置管理) · [安装打包面板](#p12-hbuilderx-487-打包面板windows) |
 | 查找旧包、重新安装、释放空间 | [构建历史与产物管理](#p17-构建历史与产物管理) |
+| 查明权限来自哪里、核对正式包 | [Android 权限审计](#p18-android-权限审计) |
 
 ## 安装完整插件（Windows）
 
@@ -393,3 +394,20 @@ node dist/cli/index.js history preview p9-ABC123 --profile shop
 - `compare` 的差值为后一条减去前一条，单位是字节和毫秒。列表中的 `report`、`compileLogs`、`gradleLogs` 和 `apkPath` 指向已有文件或目录。
 - 确认预览范围后执行 `history clean <id> <bytes> --profile shop`，将 `bytes` 替换为预览返回的整数。只删除该会话内的 Gradle 临时 SDK 副本，保留编译导出、交付 APK、mapping、报告和日志。大小变化时需重新预览。
 - `history install <id> --profile shop --device <serial>` 校验 APK 身份、签名和报告摘要后，向已授权设备执行覆盖安装。只有一台在线设备时可省略 `--device`。基座仅允许安装当前登记且原生输入仍匹配的版本。Android 可能拒绝降级或签名不匹配的包，不会自动卸载应用。
+
+## P18 Android 权限审计
+
+要确认正式包是否申请了相机权限，在「Android 本地打包 → 查看历史」选择对应的 Release 记录，点击「核对 APK 权限」，展开 `CAMERA` 查看来源。工具校验 APK 与构建报告的摘要及包名，用 Android SDK 的 `aapt2` 读取实际声明。这里显示的是安装包声明，不代表用户已授权。
+
+「扫描当前项目」无需先构建。命令行提供同样的只读检查，第二条命令的编号来自 `history list`：
+
+```powershell
+node dist/cli/index.js permissions --profile shop
+node dist/cli/index.js permissions p9-ABC123 --profile shop
+```
+
+- **项目声明**来自 `manifest.json` 的 `app-android.distribute.permissions`。旧版 `app.distribute.android.permissions` 单独列出。即使核对历史包，源码和项目声明也取自当前目录。
+- **候选来源**包括 UTS 插件的 Android 清单和本地 AAR。仅扫描源码时会列出 SDK 中的 AAR；核对 APK 时按匹配的构建报告筛选保留的 SDK 库。候选来源不能证明权限最终入包。
+- **可能缺失 / 需复核**基于 `.uvue`、`.vue`、`.uts`、`.js`、`.ts` 中部分直接调用（如 `uni.scanCode()`、`uni.request()`）。动态调用、原生代码、条件编译和传递依赖都可能影响结果。未找到调用时，先核实业务用途再决定是否移除。
+
+需要修改时，先保存编辑器中的清单，逐项勾选建议，点击「预览修改」核对增删列表，再点击「确认写入 manifest.json」。仅编辑当前项目的上述新版权限数组。写入前在 `<workspace>/permissions-*/` 备份完整清单，请妥善保管。当前面板切换配置或刷新前可点「还原上次修改」；若清单已有后续编辑，工具会拒绝覆盖，请对照备份手动恢复。修改后重新打包并核对新 APK。

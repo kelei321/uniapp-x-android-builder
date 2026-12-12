@@ -9,10 +9,13 @@ import { diagnoseEnvironment } from '../builder-core/doctor.js';
 import { readOptimizationConfig } from '../builder-core/optimization.js';
 import { signingRedactor } from '../builder-core/signing.js';
 import { cleanup, history, locate, reinstall } from '../builder-core/history.js';
+import { auditPermissions } from '../builder-core/permissions.js';
+import { planPermissions, restorePermissions } from '../builder-core/permission-edit.js';
 import { baseReceipt, installBase } from '../builder-core/base-install.js';
 import { DeviceSelectionError, installApp, listDevices, type AppArtifact } from '../builder-core/devices.js';
 
 type Request = { action: string; name?: string; project?: string; applicationId?: string; buildType?: string;
+  selection?: string[]; token?: string; backup?: string;
   id?: string; bytes?: number; rebuild?: boolean; serial?: string; artifact?: AppArtifact };
 type Send = (message: Record<string, unknown>) => void;
 
@@ -35,6 +38,12 @@ export function perform(request: Request, send: Send) {
   if (request.project !== project || request.applicationId !== applicationId || request.buildType !== buildType) {
     throw new Error('配置已变化，请刷新后重新确认包名和构建类型');
   }
+  if (request.action === 'audit') return auditPermissions(config, request.id);
+  if (request.action === 'planPermissions') return planPermissions(config, request.id, request.selection);
+  if (request.action === 'applyPermissions' && request.token) {
+    return planPermissions(config, request.id, request.selection, request.token);
+  }
+  if (request.action === 'restorePermissions' && request.backup) return restorePermissions(config, request.backup);
   if (request.action === 'history') return { entries: history(config) };
   if (request.id) {
     const { action, id } = request;

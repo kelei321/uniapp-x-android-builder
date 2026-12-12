@@ -38,6 +38,18 @@ dd { margin:0; overflow-wrap:anywhere; font-family:Consolas,"Microsoft YaHei UI"
 #deviceStatus.success { color:var(--green) }
 section { border-top:1px solid var(--line); padding-top:16px }
 #archive { margin-top:16px }
+#permissions { margin-top:16px; overflow-wrap:anywhere }
+#permissions h2 { margin-right:auto }
+#permissions .row { flex-wrap:wrap }
+#permissions .actions { margin:10px 0 }
+#permissionStatus,#permissionPlan { margin-top:8px; white-space:pre-line; color:var(--muted); font-size:13px }
+#permissionStatus.error,#permissions .risk { color:var(--danger) }
+#permissions details { border-bottom:1px solid var(--line); padding:9px 0 }
+#permissions summary { cursor:pointer; font-size:13px }
+#permissions small { display:block; color:var(--muted); font-size:13px; margin:4px 0 }
+#permissions label { display:block; cursor:pointer; font-weight:400; margin-top:6px }
+#permissions input { accent-color:var(--green) }
+#permissionPlan { background:var(--tint); color:var(--ink); padding:10px; border-radius:6px }
 #archive .row { justify-content:space-between }
 #archive .links { flex-wrap:wrap; gap:4px 12px }
 #archive .actions { margin:8px 0 }
@@ -104,13 +116,24 @@ li small { display:block; color:var(--muted); font-size:12px; padding-left:19px 
 <label for="session">当前记录</label><select id="session"></select>
 <label for="baseline">对比基准</label><select id="baseline"></select>
 <table aria-label="版本对比"><thead><tr><th>指标</th><th>当前</th><th id="prev">基准</th></tr></thead><tbody id="metrics"></tbody></table>
-<div class="links"><button id="apk">定位 APK</button><button id="report">构建报告</button><button id="compileLogs">编译日志</button><button id="gradleLogs">Gradle 日志</button></div>
+<div class="links"><button id="apk">定位 APK</button><button id="auditApk">核对 APK 权限</button><button id="report">构建报告</button><button id="compileLogs">编译日志</button><button id="gradleLogs">Gradle 日志</button></div>
 <div class="actions"><button id="historyDevices">重新安装…</button><button id="preview">清理临时文件…</button></div>
 </div>
 <p role="status" id="notice"></p>
 <div id="confirm" hidden>
 <select aria-label="安装设备" id="historyDevice"></select>
 <div class="actions"><button id="installHistory">确认安装</button><button id="remove">确认清理</button><button id="cancel">取消</button></div>
+</div>
+</section>
+<section id="permissions" hidden>
+<div class="row"><h2>权限审计</h2><button id="audit">扫描当前项目</button></div>
+<p id="permissionStatus" role="status">在构建历史中选择 APK，可核对最终权限。</p>
+<div id="permissionRows"></div>
+<p id="permissionPlan" hidden></p>
+<div class="actions">
+<button id="planPermissions" hidden>预览修改</button>
+<button id="applyPermissions" hidden>确认写入 manifest.json</button>
+<button id="restorePermissions" hidden>还原上次修改</button>
 </div>
 </section>
 <script>
@@ -160,6 +183,7 @@ function status(text, error=false) {
   $('status').className = error ? 'error' : ''
 }
 function busy(value) {
+  for (const id of ['audit','auditApk','planPermissions','applyPermissions','restorePermissions']) $(id).disabled = value
   for (const id of ['profiles','refresh','check','mode','start','scan','rebuild']) $(id).disabled = value
   for (const id of ['load','session','baseline','apk','report','compileLogs','gradleLogs','historyDevices',
     'preview','historyDevice','installHistory','remove','cancel']) $(id).disabled = value
@@ -174,6 +198,12 @@ function clearRun() {
 }
 function request(kind) {
   if (['list','describe','build','base'].includes(kind)) {
+    resetAudit()
+    if (kind === 'list' || kind === 'describe') {
+      $('permissions').hidden = true
+      backup = undefined
+      $('restorePermissions').hidden = true
+    }
     $('archive').hidden = $('records').hidden = $('confirm').hidden = true
     $('notice').textContent = ''
     $('load').textContent = '查看历史'
@@ -223,6 +253,7 @@ function mark(state) {
 }
 function receive(msg) {
   clearTimeout(loading)
+  if (['audit','planPermissions','applyPermissions','restorePermissions'].includes(action)) return receiveAudit(msg)
   if (inHistory) return historyResult(msg)
   if (msg.stage) {
     mark('')
@@ -291,6 +322,7 @@ function receive(msg) {
     showDevices([])
     $('profiles').title = info.project
     $('settings').hidden = false
+    $('permissions').hidden = false
     $('archive').hidden = false
     $('app').textContent = info.applicationId
     $('version').textContent = info.version
@@ -367,6 +399,7 @@ function showComparison() {
   row('大小',x=>x.size ? mib(x.size) : '—')
   row('耗时',x=>(x.durationMs/1000).toFixed(1)+' 秒')
   $('apk').hidden = !e.apkPath
+  $('auditApk').hidden = !e.apkPath || !e.checksum
   $('compileLogs').hidden = !e.compileLogs
   $('gradleLogs').hidden = !e.gradleLogs
   $('historyDevices').hidden = !e.apkPath || !e.checksum
@@ -418,12 +451,116 @@ function historyResult(msg) {
   note(r.installed ? '已安装到 '+r.device : '')
 }
 $('load').onclick = () => sendHistory('history')
-$('session').onchange = $('baseline').onchange = showComparison
+$('baseline').onchange = showComparison
+$('session').onchange = () => {
+  if (auditId) resetAudit()
+  showComparison()
+}
 for (const id of ['apk','report','compileLogs','gradleLogs','preview','installHistory']) $(id).onclick = () => sendHistory(id)
 $('historyDevices').onclick = () => sendHistory('devices')
 $('historyDevice').onchange = () => { $('installHistory').disabled = !$('historyDevice').value }
 $('remove').onclick = () => sendHistory('clean')
 $('cancel').onclick = () => { $('confirm').hidden = true; note('') }
+let auditId, token, backup
+function auditStatus(message, error=false) {
+  $('permissionStatus').textContent = message
+  $('permissionStatus').className = error ? 'error' : ''
+}
+function resetAudit() {
+  auditId = token = undefined
+  $('permissionRows').textContent = ''
+  $('permissionPlan').hidden = $('planPermissions').hidden = $('applyPermissions').hidden = true
+  auditStatus('在构建历史中选择 APK，可核对最终权限。')
+}
+function sendAudit(op, id) {
+  if (op === 'audit') {
+    resetAudit()
+    auditId = id
+  }
+  action = op
+  busy(true)
+  const selection = []
+  for (const box of $('permissionRows').querySelectorAll('input')) {
+    box.disabled = true
+    if (box.checked) selection.push(box.value)
+  }
+  auditStatus(op === 'audit' ? '正在分析权限来源…' : '正在检查清单…')
+  $('permissions').scrollIntoView({block:'nearest'})
+  bridge.postMessage({action:op,name:$('profiles').value,project:info.project,applicationId:info.applicationId,
+    buildType:info.buildType,id:auditId,selection,token,backup})
+}
+function renderPermission(p,parent) {
+  const item = document.createElement('details')
+  const title = document.createElement('summary')
+  title.textContent = p.name.replace(/^android\.permission\./,'')
+  const state = p.packaged === undefined ? '' : p.packaged ? 'APK 已声明' : 'APK 未声明'
+  const labels = [state,p.declared && '项目声明',p.legacy && '旧版配置',p.sensitive && '敏感',p.missing && '可能缺失',p.review && '需复核'].filter(Boolean)
+  const meta = document.createElement('small')
+  meta.textContent = labels.join(' · ') || '依赖候选'
+  if (p.missing || p.sensitive) meta.className = 'risk'
+  title.appendChild(meta)
+  item.appendChild(title)
+  item.open = p.missing || p.review
+  const evidence = [...p.calls,...p.libraries.map(name=>'候选：'+name)]
+  if (!evidence.length) evidence.push('未识别直接调用或依赖来源，不能据此判定未使用。')
+  for (const line of evidence) {
+    const detail = document.createElement('small')
+    detail.textContent = line
+    item.appendChild(detail)
+  }
+  if (p.change) {
+    const label = document.createElement('label')
+    const check = document.createElement('input')
+    check.type = 'checkbox'
+    check.value = p.name
+    label.append(check,p.change === 'add' ? '补充项目声明' : '移除项目声明（需人工确认）')
+    item.appendChild(label)
+  }
+  parent.appendChild(item)
+}
+function receiveAudit(msg) {
+  busy(false)
+  for (const box of $('permissionRows').querySelectorAll('input')) box.disabled = false
+  if (msg.error) return auditStatus(msg.error,true)
+  const r = msg.result
+  if (action === 'audit') {
+    const count = r.permissions.filter(p=>p.declared).length
+    const target = r.apk ? '对比 '+r.apk.id+'（'+r.apk.version+'）· APK '+r.apk.count+' 项' : '未核对 APK'
+    auditStatus(['当前项目 '+r.version+' · 声明 '+count+' 项',target,...r.warnings].join('\n'))
+    const rows = $('permissionRows')
+    const sdk = document.createElement('details')
+    const title = document.createElement('summary')
+    sdk.appendChild(title)
+    for (const p of r.permissions) {
+      const sdkOnly = !p.packaged && !p.declared && !p.legacy && !p.calls.length && p.libraries.every(path=>path.startsWith('SDK/'))
+      renderPermission(p,sdkOnly ? sdk : rows)
+    }
+    if (sdk.childElementCount > 1) {
+      title.textContent = '仅 SDK 候选 · '+(sdk.childElementCount-1)+' 项'
+      rows.appendChild(sdk)
+    }
+  } else if (action === 'planPermissions') {
+    token = r.token
+    auditStatus('仅修改当前项目 app-android.distribute.permissions，写入前自动备份。')
+    $('permissionPlan').textContent = r.changes.map(c=>(c.action === 'add' ? '＋ ' : '－ ')+c.name).join('\n')
+    $('permissionPlan').hidden = $('applyPermissions').hidden = false
+    $('planPermissions').hidden = true
+  } else {
+    resetAudit()
+    backup = r.backup
+    $('restorePermissions').hidden = !backup
+    auditStatus((r.restored ? '已还原清单。' : '清单已修改。备份：'+r.path)+'\n请重新构建并核对 APK 权限。')
+  }
+  $('permissions').scrollIntoView({block:'start'})
+}
+$('permissionRows').onchange = () => {
+  token = undefined
+  $('applyPermissions').hidden = $('permissionPlan').hidden = true
+  $('planPermissions').hidden = !$('permissionRows').querySelector('input:checked')
+}
+$('audit').onclick = () => sendAudit('audit')
+$('auditApk').onclick = () => sendAudit('audit',$('session').value)
+for (const id of ['planPermissions','applyPermissions','restorePermissions']) $(id).onclick = () => sendAudit(id)
 // HBuilderX 4.87 injects the bridge after the inline script has already run.
 function connect() {
   busy(true)
