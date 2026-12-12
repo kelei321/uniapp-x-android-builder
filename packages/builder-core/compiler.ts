@@ -46,10 +46,10 @@ function hash(path: string): string {
   return createHash('sha256').update(readFileSync(path)).digest('hex');
 }
 
-function inventory(root: string, mode: ScanMode = 'all') {
+export function inventory(root: string, mode: ScanMode = 'all', include?: (path: string) => boolean) {
   const files: { path: string; size: number; sha256: string }[] = [];
   walk(root, (path, rel, directory) => {
-    if (!directory) files.push({ path: rel, size: lstatSync(path).size, sha256: hash(path) });
+    if (!directory && (!include || include(rel))) files.push({ path: rel, size: lstatSync(path).size, sha256: hash(path) });
   }, mode);
   return files.sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0);
 }

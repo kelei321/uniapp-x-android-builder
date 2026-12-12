@@ -4,6 +4,7 @@ import { accessSync, constants, copyFileSync, existsSync, lstatSync, mkdirSync, 
 import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { SdkRegistry } from './sdk/registry.js';
+import { configureDebugBase, debugOptimization, debugServer, verifyDebugMapping } from './debug-base.js';
 import { assembleBusinessProject } from './business.js';
 import { configureShrinking, readOptimizationConfig } from './optimization.js';
 import { emptyApkValidation, findAndroidTools, validateApk } from './apk-validation.js';
@@ -21,6 +22,7 @@ type GradleOptions = {
   gradleUserHome?: string;
   platform?: NodeJS.Platform;
   timeoutMs?: number;
+  debugBase?: boolean;
   business?: { output: string; applicationId: string; iconRoot: string };
   optimizationConfig?: string;
   buildType?: 'debug' | 'release';
@@ -202,7 +204,9 @@ export function buildAndroidOffline(options: GradleOptions, registry: SdkVerifie
   const task = buildType === 'release' ? ':app:assembleRelease' : ':app:assembleDebug';
   const buildKind = options.business ? 'business' : 'sample';
   if (options.optimizationConfig && !options.business) throw new Error('Optimization config requires a business build');
-  const optimization = options.optimizationConfig ? readOptimizationConfig(options.optimizationConfig) : undefined;
+  if (options.debugBase && (!options.business || buildType !== 'debug')) throw new Error('Custom base requires a Debug business project');
+  const profile = options.optimizationConfig ? readOptimizationConfig(options.optimizationConfig) : undefined;
+  const optimization = options.debugBase ? debugOptimization(profile) : profile;
   if (options.business && (!isAbsolute(options.business.output) || !isAbsolute(options.business.iconRoot) || !options.business.applicationId.trim())) {
     throw new Error('Business build requires absolute output and icon root paths and an applicationId');
   }
@@ -279,6 +283,10 @@ export function buildAndroidOffline(options: GradleOptions, registry: SdkVerifie
     } else {
       copyTree(sdkRoot, copy);
     }
+    if (options.debugBase) {
+      if (!assembly?.dependencySelection?.retainedSdkLibraries.includes(debugServer)) throw new Error('Missing ' + debugServer);
+      configureDebugBase(project);
+    }
     const appGradle = readFileSync(join(project, 'app/build.gradle'), 'utf8');
     const applicationId = /^\s*applicationId\s+["']([^"']+)["'][ \t]*$/m.exec(appGradle)?.[1];
     const versionCode = /^\s*versionCode\s+(\d+)[ \t]*$/m.exec(appGradle)?.[1];
@@ -313,6 +321,10 @@ export function buildAndroidOffline(options: GradleOptions, registry: SdkVerifie
       project, options.timeoutMs ?? 30 * 60_000);
     if (!/BUILD SUCCESSFUL/.test(buildLog)) throw new Error('Gradle did not report BUILD SUCCESSFUL');
     r8Executed = r8Enabled && new RegExp(':app:minify' + (buildType === 'release' ? 'Release' : 'Debug') + 'WithR8\\b').test(buildLog);
+    if (options.debugBase && r8Enabled) {
+      if (!r8Executed) throw new Error('Missing custom base R8 execution evidence');
+      verifyDebugMapping(readFileSync(join(project, 'app/build/outputs/mapping/debug/mapping.txt'), 'utf8'));
+    }
     let apk = join(project, 'app', 'build', 'outputs', 'apk', buildType, buildType === 'release' ? 'app-release-unsigned.apk' : 'app-debug.apk');
     requireFile(apk, buildType + ' APK');
     if (signing) {
@@ -331,15 +343,17 @@ export function buildAndroidOffline(options: GradleOptions, registry: SdkVerifie
       invoke('apk-sign', java, ['-jar', tools.apksignerJar!, 'sign', '--ks', signing.keystore, '--ks-key-alias', signing.keyAlias,
         '--ks-pass', 'env:UXBUILDER_ANDROID_STORE_PASSWORD', '--key-pass', 'env:UXBUILDER_ANDROID_KEY_PASSWORD', '--out', signed, aligned], project, 120_000, signingEnv);
       apk = signed;
+    }
+    if (signing || options.debugBase) {
       validation = validateApk({ apkPath: apk, androidSdk, javaHome, platform,
-        expected: { ...identity!, buildType, abiFilters: assembly?.optimization?.abiFilters } },
+        expected: { ...identity!, buildType, debugBase: options.debugBase, abiFilters: assembly?.optimization?.abiFilters } },
       (name, executable, args) => invoke(name, executable, args, project, 120_000));
       writeFileSync(join(reports, 'apk-validation-report.json'), JSON.stringify(validation, null, 2));
-      if (!validation.validationPassed) throw new Error('Release APK validation failed: ' + [...validation.failures, ...validation.pendingValidations].join('; '));
+      if (!validation.validationPassed) throw new Error((signing ? 'Release' : 'Custom base') + ' APK validation failed: ' + [...validation.failures, ...validation.pendingValidations].join('; '));
     }
-    const apkBytes = signing ? undefined : readFileSync(apk);
+    const apkBytes = signing || options.debugBase ? undefined : readFileSync(apk);
     const report = {
-      ...validation, apkPath: apk, buildType, ...identity, r8Enabled, r8Executed, resourceShrinkingEnabled: r8Enabled, abiFilters: assembly?.optimization?.abiFilters ?? [],
+      ...validation, apkPath: apk, buildType, ...(options.debugBase ? { debugBase: true, baseOptimization: optimization } : {}), ...identity, r8Enabled, r8Executed, resourceShrinkingEnabled: r8Enabled, abiFilters: assembly?.optimization?.abiFilters ?? [],
       passed: true, buildKind, ...(assembly?.optimization ? { optimization: assembly.optimization } : {}), ...(assembly ? { businessAssemblyReport: join(assembly.workspace, 'business-report.json'), appId: assembly.appId,
         applicationId: assembly.applicationId, businessVerified: false, pendingBusinessValidation: assembly.pending.filter(item => item !== 'offline Gradle build') } : {}), sdkVersion: options.sdkVersion, sdkBuildCode: sdk.buildCode, sdkArchiveSha256: sdk.archiveSha256, workspace, project, apk,
       apkSize: validation.apkSize ?? apkBytes!.length, apkSha256: validation.apkSha256 ?? createHash('sha256').update(apkBytes!).digest('hex'),
