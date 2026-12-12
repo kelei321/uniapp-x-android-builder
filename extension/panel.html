@@ -27,7 +27,13 @@ dd { margin:0; overflow-wrap:anywhere; font-family:Consolas,"Microsoft YaHei UI"
 .actions { margin:4px 0 22px; flex-wrap:wrap }
 #start { flex:1; min-width:116px; background:#08755d; color:white; font-weight:600; border-color:transparent }
 #start:hover:not(:disabled) { background:#075f4b }
-#refresh,.links button { border:none; background:none; color:var(--green); padding:4px }
+#refresh,#scan,.links button { border:none; background:none; color:var(--green); padding:4px }
+#scan { margin-left:auto }
+#device { margin:4px 0 10px; min-width:0 }
+#install { width:100%; color:var(--green); font-weight:600 }
+#deviceStatus { margin:8px 0 16px; overflow-wrap:anywhere; color:var(--muted); font-size:13px; white-space:pre-wrap }
+#deviceStatus.error { color:var(--danger) }
+#deviceStatus.success { color:var(--green) }
 section { border-top:1px solid var(--line); padding-top:16px }
 #elapsed { color:var(--muted); margin-left:auto; font:13px Consolas,monospace }
 #status { padding:10px 12px; background:var(--tint); color:var(--green); margin-top:10px; border-radius:6px; overflow-wrap:anywhere }
@@ -65,6 +71,12 @@ li small { display:block; color:var(--muted); font-size:12px; padding-left:19px 
 <label for="mode">构建目标</label>
 <select id="mode"><option value="base">自定义调试基座</option><option value="build">APK</option></select>
 <div class="actions"><button id="check">环境检测</button><button id="start">生成基座</button></div>
+<section>
+<div class="row"><label for="device">安装设备</label><button id="scan">刷新设备</button></div>
+<select id="device" disabled></select>
+<button id="install" disabled>安装调试基座</button>
+<p role="status" id="deviceStatus"></p>
+</section>
 </div>
 <section>
 <div class="row"><h2>运行记录</h2><span id="elapsed"></span></div>
@@ -77,12 +89,51 @@ li small { display:block; color:var(--muted); font-size:12px; padding-left:19px 
 const $ = id => document.getElementById(id)
 const names = {preflight:'检查构建环境',compile:'HBuilderX 编译源码',gradle:'Gradle 离线构建',artifacts:'收集 APK 和报告','register-base':'登记基座',node:'Node.js',java:'JDK','android-sdk':'Android SDK',hbuilderx:'HBuilderX'}
 let info, action, started, timer, bridge, loading
+let devices = [], hasApp = false
+function deviceStatus(text, state='') {
+  $('deviceStatus').textContent = text
+  $('deviceStatus').className = state
+}
+function updateInstall() {
+  const base = $('mode').value === 'base'
+  const ready = devices.filter(d => d.state === 'device')
+  const available = base ? info.hasBase : hasApp
+  $('device').disabled = !devices.length
+  $('install').textContent = base ? '安装调试基座' : '安装 ' + (info.buildType === 'release' ? 'Release' : 'Debug') + ' APK'
+  $('install').disabled = !available || !ready.some(d => d.serial === $('device').value)
+  if (!ready.length) {
+    if (devices.some(d => d.state === 'unauthorized')) return deviceStatus('请在手机上允许 USB 调试，然后刷新设备。')
+    if (devices.length) return deviceStatus('设备离线或不可用，请重新连接后刷新。')
+    return deviceStatus('连接 USB 或无线调试后，点击「刷新设备」。')
+  }
+  if (!$('device').value) return deviceStatus('请选择要安装到的设备。')
+  if (!available) return deviceStatus(base ? '请先生成调试基座。' : '请先在当前面板打包应用。')
+  deviceStatus(base ? '将安装此项目最近登记的基座。' : '将安装本次打包的 APK，覆盖同包名应用。')
+}
+function showDevices(items) {
+  const select = $('device')
+  devices = items
+  select.textContent = ''
+  const ready = items.filter(d => d.state === 'device')
+  const states = {offline:'离线',unauthorized:'未授权',authorizing:'等待授权'}
+  if (ready.length !== 1) select.add(new Option(items.length ? '请选择设备' : '未检测到设备',''))
+  for (const d of items) {
+    const label = [d.wireless ? '无线' : '', d.model, d.serial].filter(Boolean).join(' · ')
+    const opt = new Option(d.state === 'device' ? label : (states[d.state] || d.state) + ' · ' + label,d.serial)
+    opt.disabled = d.state !== 'device'
+    select.add(opt)
+  }
+  select.value = ready.length === 1 ? ready[0].serial : ''
+  updateInstall()
+}
 function status(text, error=false) {
   $('status').textContent = text
   $('status').className = error ? 'error' : ''
 }
 function busy(value) {
-  for (const id of ['profiles','refresh','check','mode','start']) $(id).disabled = value
+  for (const id of ['profiles','refresh','check','mode','start','scan']) $(id).disabled = value
+  if (value) $('device').disabled = $('install').disabled = true
+  else if (info) updateInstall()
   if (!value) $('profiles').disabled = !$('profiles').options.length
 }
 function clearRun() {
@@ -92,9 +143,13 @@ function clearRun() {
 }
 function request(kind) {
   action = kind
-  clearRun()
+  const deviceAction = ['devices','installBase','installApp'].includes(kind)
+  if (!deviceAction) clearRun()
+  if (kind === 'build') hasApp = false
   busy(true)
-  if (kind === 'list' || kind === 'describe') {
+  if (deviceAction) {
+    deviceStatus(kind === 'devices' ? '正在查找设备…' : '正在安装，请留意手机上的确认提示…')
+  } else if (kind === 'list' || kind === 'describe') {
     $('settings').hidden = true
     status('正在读取配置…')
   } else {
@@ -109,7 +164,8 @@ function request(kind) {
       status('读取配置超时，请点击「刷新配置」重试。',true)
     },15000)
   }
-  bridge.postMessage({action:kind, name:$('profiles').value, project:info && info.project,
+  bridge.postMessage({action:kind, name:$('profiles').value,
+    serial:kind === 'installBase' || kind === 'installApp' ? $('device').value : undefined, project:info && info.project,
     applicationId:info && info.applicationId, buildType:info && info.buildType})
 }
 function target() {
@@ -118,6 +174,7 @@ function target() {
   $('r8').textContent = shrink ? '开启' : '关闭'
   $('start').textContent = base ? '生成基座' : info.buildType === 'release' ? '正式打包' : '生成 APK'
   clearRun()
+  updateInstall()
   status(base ? '使用 Debug 签名，不会自动安装。' : info.buildType === 'release' ? '缺少签名密码时，HBuilderX 会在正式打包时询问。' : '使用 Debug 签名生成应用。')
 }
 function mark(state) {
@@ -145,6 +202,17 @@ function receive(msg) {
   }
   clearInterval(timer)
   busy(false)
+  if (action === 'devices' || action === 'installApp' || action === 'installBase') {
+    if (msg.error) {
+      if (action === 'devices') showDevices([])
+      return deviceStatus(msg.error,'error')
+    }
+    if (action === 'devices') {
+      info.hasBase = msg.result.hasBase
+      return showDevices(msg.result.devices)
+    }
+    return deviceStatus('已安装到 ' + msg.result.device,'success')
+  }
   mark(msg.error ? 'bad' : '')
   if (msg.cancelled) {
     clearRun()
@@ -176,6 +244,8 @@ function receive(msg) {
   }
   if (action === 'describe') {
     info = result
+    hasApp = false
+    showDevices([])
     $('profiles').title = info.project
     $('settings').hidden = false
     $('app').textContent = info.applicationId
@@ -184,7 +254,8 @@ function receive(msg) {
     $('abi').textContent = info.abi
     $('mode').options[1].textContent = info.buildType === 'release' ? '正式应用 · Release' : '调试应用 · Debug'
     $('mode').value = info.buildType === 'release' ? 'build' : 'base'
-    return target()
+    target()
+    return request('devices')
   }
   if (action === 'check') return status(result.summary)
   $('elapsed').textContent = ((Date.now()-started)/1000).toFixed(1) + ' s'
@@ -192,6 +263,9 @@ function receive(msg) {
   status(result.apk.split(/[\\/]/).pop() + ' · ' + (result.size/1048576).toFixed(2) + ' MiB' + (result.validated ? ' · 校验通过' : ''))
   $('logs').textContent = '查看构建报告'
   $('output').hidden = false
+  if (action === 'build') hasApp = true
+  else info.hasBase = true
+  request('devices')
 }
 // HBuilderX 4.87 injects the bridge after the inline script has already run.
 function connect() {
@@ -214,6 +288,9 @@ function connect() {
 $('refresh').onclick = () => bridge ? request('list') : connect()
 $('profiles').onchange = () => request('describe')
 $('mode').onchange = target
+$('device').onchange = updateInstall
+$('scan').onclick = () => request('devices')
+$('install').onclick = () => request($('mode').value === 'base' ? 'installBase' : 'installApp')
 $('check').onclick = () => request('check')
 $('start').onclick = () => { $('logs').textContent = '查看日志目录'; request($('mode').value) }
 for (const id of ['logs','output']) $(id).onclick = () => bridge.postMessage({action:id})
