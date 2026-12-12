@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, lstatSync, readFileSync, readdirSync } from 'node:fs';
 import { dirname, isAbsolute, join } from 'node:path';
 import { signingRedactor, withoutSigningEnvironment } from './signing.js';
+import { verifyDebugManifest } from './debug-base.js';
 import { ZipArchive, ZIP_LIMITS } from './sdk/zip.js';
 
 export type ApkToolRunner = (name: string, executable: string, args: string[]) => string;
@@ -45,7 +46,7 @@ export function findAndroidTools(androidSdk: string, platform: NodeJS.Platform =
 }
 
 export function validateApk(options: { apkPath: string; androidSdk: string; javaHome: string; platform?: NodeJS.Platform;
-  expected: ApkIdentity & { buildType: 'debug' | 'release'; abiFilters?: readonly string[] } }, runner?: ApkToolRunner): ApkValidation {
+  expected: ApkIdentity & { debugBase?: boolean; buildType: 'debug' | 'release'; abiFilters?: readonly string[] } }, runner?: ApkToolRunner): ApkValidation {
   const report = emptyApkValidation(options.apkPath);
   const redact = signingRedactor();
   const platform = options.platform ?? process.platform;
@@ -134,6 +135,10 @@ export function validateApk(options: { apkPath: string; androidSdk: string; java
       if (manifest[key] !== options.expected[key]) throw new Error('Manifest ' + key + ' mismatch');
     }
     if (options.expected.buildType === 'release' && manifest.debuggable) throw new Error('Release APK is debuggable');
+    if (options.expected.debugBase) {
+      if (!manifest.debuggable || manifest.targetSdkVersion !== 33) throw new Error('Expected debuggable 4.87 host targeting SDK 33');
+      verifyDebugManifest(xml);
+    }
     report.manifestVerified = true;
   });
   report.validationPassed = report.failures.length === 0 && report.pendingValidations.length === 0;

@@ -22,7 +22,10 @@ export function readSigningEnvironment(env: NodeJS.ProcessEnv = process.env, ide
 
 export function withoutSigningEnvironment(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   const clean = { ...env };
-  for (const name of SIGNING_ENV) delete clean[name];
+  // Windows environment keys lose their case-insensitive lookup after spreading.
+  for (const name of Object.keys(clean)) {
+    if (SIGNING_ENV.some(key => key === name.toUpperCase())) delete clean[name];
+  }
   return clean;
 }
 

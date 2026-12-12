@@ -226,3 +226,28 @@ Release 密码仍通过 P7 的本地安全输入方式设置 `UXBUILDER_ANDROID_
 `reports/build-report.json` 记录阶段结果、失败阶段、诊断报告位置和交付产物路径。配置格式或工作区安全检查失败时，CLI 直接报错；会话创建后的失败保留本次报告和底层日志，不复用旧输出、不回退到 Debug。预检只证明缓存目录和工具文件存在；实际插件所需的完整 Maven 依赖仍由编译后的 `--offline` Gradle 检查，缺项见 Gradle 日志，不自动下载。JDK/Gradle/HBuilderX 版本仍由原执行器的实际命令验证。
 
 APK 收集只是原字节复制，不重新签名。`mapping.txt` 需与对应 APK 一起保管，用于混淆后崩溃定位；日志、报告、mapping 和 APK 均保留在本地，不上传仓库或 CI。Debug 报告不宣称 APK 深度验证通过，新构建也不继承 P8 旧包的业务验收结果。应用内更新继续按用户要求跳过。
+
+## P10 自定义调试基座（Android VDOM 4.87）
+
+使用 P9 配置生成基座。即使配置用于 Release，`base build` 也只用 Android Debug 签名。建议使用独立的调试包名，避免与手机上的正式版签名冲突。
+
+```powershell
+node dist/cli/index.js base build --config 'D:\local-config\warehouse.jsonc'
+```
+
+构建从当前源码导出 Android 资源，复用业务装配和 UTS 集成。不指定 `optimizationConfig` 时保留完整 SDK 依赖，不启用 R8。要缩小基座，可复用 P6 优化配置，按项目实际依赖设置 `sdkLibraries`、`excludeMaven`、`abiFilters` 和 `keepClasses`。裁剪依赖必须开启 `minify`。基座会补回 `debug-server-release.aar` 并保留 OkHttp、Zip4j、LeakCanary，不改写原配置。启用 R8 时，基座额外保留 Kotlin 和 kotlinx 运行库，避免 HBuilderX 后续下发的 DEX 在启动时找不到类。构建会检查 R8 映射中的 `kotlin.LazyKt`、调试服务和调试 Activity。SDK 库清单和 Maven 移除项见 `artifacts/business-report.json`。
+
+按 [DCloud 原生联调说明](https://doc.dcloud.net.cn/uni-app-x/native/debug/android.html)，仅在基座副本中将 targetSdk 从 34 调整为 33，以兼容 Android 14 资源同步。基座含对外调试服务，只用于受信任的开发设备，不能用于发布。
+
+生成的 `apkPath` 位于 `<workspace>/p10-*/artifacts/android_debug.apk`。交付前检查签名、对齐、ZIP、DEX、ABI、应用身份、调试标记、网络权限和 DCloud 调试组件。选择一种方式运行：
+
+- **HBuilderX 管理安装**：先备份项目已有基座，再将 APK 复制到项目的 `unpackage/debug/android_debug.apk`。在「运行到 Android App 基座」中勾选「使用自定义基座运行」。
+- **ADB 安装**：使用下方命令，然后在同一菜单选「使用自定义基座运行 → 已安装的基座」，填写配置中的 `applicationId`。只有一台已授权在线设备时可以省略 `--device`。命令使用 `adb install -r`，不会自动卸载签名冲突的应用。
+
+```powershell
+node dist/cli/index.js base install --config 'D:\local-config\warehouse.jsonc' --device emulator-5554
+```
+
+安装读取同工作区、同包名最近成功登记的基座，复核 APK 和来源项目。变更 manifest.json、Android 原生资源、UTS 插件文件、原生库或实际生效的优化配置后需重新构建。新增对已存在插件的引用也可能改变导出依赖，需主动重建。切换 SDK 后同样应重建。
+
+真机验收：确认 HBuilderX 控制台出现应用日志，修改页面并保存后手机内容更新，断点能命中，再调用项目实际使用的 UTS 插件。构建和安装成功不代表这些联调检查已通过。

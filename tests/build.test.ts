@@ -2,7 +2,10 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, 
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { buildProject, readBuildConfig } from '../packages/builder-core/build.js';
+import { withoutSigningEnvironment } from '../packages/builder-core/signing.js';
+import { installBase } from '../packages/builder-core/base-install.js';
+import { emptyApkValidation } from '../packages/builder-core/apk-validation.js';
+import { buildBase, buildProject, readBuildConfig } from '../packages/builder-core/build.js';
 import { compileProject } from '../packages/builder-core/compiler.js';
 import { buildAndroidOffline, preflightAndroidBuild } from '../packages/builder-core/gradle.js';
 import { runCli } from '../packages/cli/commands.js';
@@ -62,6 +65,53 @@ function release() {
 afterEach(() => { vi.unstubAllEnvs(); for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }); });
 
 describe('configured source-to-APK builds', () => {
+  it('strips mixed-case signing settings from the environment used by ADB and build tools', () => {
+    expect(withoutSigningEnvironment({ Path: 'tools', uxbuilder_android_store_password: 'store',
+      UXBUILDER_ANDROID_key_password: 'key', UXBUILDER_ANDROID_KEYSTORE: 'path', uxbuilder_android_key_alias: 'alias' }))
+      .toEqual({ Path: 'tools' });
+  });
+
+  it('builds a verified base without Release signing, selects an authorized device and detects native drift', () => {
+    const f = fixture('release');
+    const config = readBuildConfig(f.file);
+    const plugin = join(f.project, 'uni_modules/test/utssdk/app-android/libs/test.jar');
+    put(join(f.project, 'uni_modules/test/package.json'), '{"id":"test","version":"1.0.0"}');
+    put(plugin, 'initial');
+    put(join(f.root, 'SDK/libs/debug-server-release.aar'), 'synthetic');
+    put(join(config.androidSdk, 'platform-tools', process.platform === 'win32' ? 'adb.exe' : 'adb'), 'synthetic');
+    f.services.preflight.mockReturnValue({ sdkRoot: f.root } as ReturnType<typeof preflightAndroidBuild>);
+    const build = f.services.build.getMockImplementation()!;
+    f.services.build.mockImplementation(options => {
+      expect(options).toMatchObject({ debugBase: true, buildType: 'debug', signing: undefined });
+      return { ...build(options), debugBase: true, baseOptimization: { excludeMaven: [], minify: false }, validationPassed: true };
+    });
+    const report = buildBase(f.file, f.services);
+    expect(report.apkPath).toMatch(/android_debug\.apk$/);
+    expect(report.debugBase).toBe(true);
+    const validate = () => ({ ...emptyApkValidation(report.apkPath), validationPassed: true, apkSha256: report.apkSha256 });
+    const adb = vi.fn((_exe: string, args: string[]) => args[0] === 'devices' ? 'List of devices attached\r\na\tdevice\r\nb\tdevice\r\nc\tunauthorized\r\n' : 'Success\n');
+    expect(() => installBase(config, undefined, adb, validate)).toThrow('Select one');
+    expect(() => installBase(config, 'c', adb, validate)).toThrow('Select one');
+    expect(installBase(config, 'b', adb, validate)).toMatchObject({ installed: true, device: 'b' });
+    expect(adb.mock.lastCall?.[1]).toEqual(['-s', 'b', 'install', '-r', report.apkPath]);
+    adb.mockClear();
+    expect(() => installBase(config, 'b', adb, () => ({ ...validate(), apkSha256: 'different' }))).toThrow('replaced');
+    const optimizationConfig = join(f.root, 'optimization.json');
+    put(optimizationConfig, '{"sdkLibraries":["runtime.aar"]}');
+    expect(() => installBase({ ...config, optimizationConfig }, 'b', adb, validate)).toThrow('dependencies changed');
+    put(plugin, 'updated');
+    expect(() => installBase(config, 'b', adb, validate)).toThrow('dependencies changed');
+    expect(adb).not.toHaveBeenCalled();
+  });
+
+  it('refuses to publish an ordinary Debug build as a custom base', () => {
+    const f = fixture();
+    put(join(f.root, 'SDK/libs/debug-server-release.aar'), 'synthetic');
+    f.services.preflight.mockReturnValue({ sdkRoot: f.root } as ReturnType<typeof preflightAndroidBuild>);
+    expect(() => buildBase(f.file, f.services)).toThrow('validation mismatch');
+    expect(existsSync(join(f.root, 'work/base-example.test.json'))).toBe(false);
+    expect(runCli(['base', 'build', '--config', f.file, '--device', 'a'], '0.1').exitCode).toBe(1);
+  });
   it('reads JSONC, resolves profile-relative paths and preserves the Debug default', () => {
     const f = fixture(); const config: Record<string, unknown> = { ...f.config }; delete config.buildType;
     put(f.file, '// local profile\n' + JSON.stringify(config));

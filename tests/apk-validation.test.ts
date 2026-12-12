@@ -34,6 +34,26 @@ function runner(overrides: Record<string, string | Error> = {}, seen: string[] =
 afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true }); });
 
 describe('APK deep validation', () => {
+  it('requires actual DCloud components and enabled metadata, not just a debuggable APK', () => {
+    const f = fixture();
+    const options = { ...f, expected: { ...f.expected, buildType: 'debug' as const, debugBase: true } };
+    const xml = [
+      'E: manifest', '  E: uses-permission (line=1)', '    A: android:name(0x01010003)="android.permission.INTERNET"',
+      '  E: uses-permission (line=2)', '    A: android:name(0x01010003)="android.permission.ACCESS_NETWORK_STATE"',
+      '  E: application (line=3)', '    E: meta-data (line=4)', '      A: android:name(0x01010003)="DCLOUD_DEBUG"',
+      '      A: android:value(0x01010024)=true', '    E: service (line=5)', '      A: android:name(0x01010003)="io.dcloud.debug.WebSocketService"',
+      '      A: android:exported(0x01010010)=true', '    E: activity (line=6)', '      A: android:name(0x01010003)="io.dcloud.debug.PullDebugActivity"',
+      '      A: android:exported(0x01010010)=true',
+    ].join('\n');
+    const check = (manifest: string, target = '33') => validateApk(options, runner({
+      'apk-manifest': manifest, 'apk-badging': badging().replace('34', target) + 'application-debuggable\n',
+    })).validationPassed;
+    expect(check(xml)).toBe(true);
+    expect(check(xml, '34')).toBe(false);
+    for (const marker of ['DCLOUD_DEBUG', 'WebSocketService', 'PullDebugActivity', 'ACCESS_NETWORK_STATE', '=true']) {
+      expect(check(xml.replace(marker, 'missing'))).toBe(false);
+    }
+  });
   it('accepts case-distinct obfuscated Android resource names without extracting them', () => {
     const f = fixture(), files = apkFixtureFiles();
     files['res/9N.9.png'] = Buffer.from('upper-case resource');

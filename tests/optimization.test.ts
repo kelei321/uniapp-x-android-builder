@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { crc32 } from 'node:zlib';
 import { afterEach, describe, expect, it } from 'vitest';
+import { configureDebugBase, debugOptimization, debugServer, verifyDebugMapping } from '../packages/builder-core/debug-base.js';
 import { configureOptimization, configureShrinking, convergeDependencies, readOptimizationConfig, requireRuntimeRegistrations } from '../packages/builder-core/optimization.js';
 
 const roots: string[] = [];
@@ -29,6 +30,49 @@ function zip(name: string, data: Buffer): Buffer {
   end.writeUInt32LE(central.length + filename.length, 12); end.writeUInt32LE(local.length + filename.length + data.length, 16);
   return Buffer.concat([local, filename, data, central, filename, end]);
 }
+describe('custom debug base dependency selection', () => {
+  it('preserves the full nonshrinking host without a profile and requires R8 for pruning', () => {
+    expect(debugOptimization()).toEqual({ excludeMaven: [], minify: false });
+    expect(() => debugOptimization({ minify: false, excludeMaven: [coordinate] })).toThrow('requires R8');
+  });
+
+  it('rejects removal or renaming of the Kotlin facade used by hot-loaded DEX', () => {
+    const mapping = ['# compiler: R8', ...['io.dcloud.debug.WebSocketService', 'io.dcloud.debug.PullDebugActivity', 'kotlin.LazyKt']
+      .map(name => name + ' -> ' + name + ':')].join('\n');
+    expect(() => verifyDebugMapping(mapping)).not.toThrow();
+    expect(() => verifyDebugMapping(mapping.replace(' -> kotlin.LazyKt:', ' -> a:'))).toThrow('kotlin.LazyKt');
+    expect(() => verifyDebugMapping(mapping.split('kotlin.LazyKt')[0]!)).toThrow('kotlin.LazyKt');
+  });
+
+  it('applies the project allowlist with the server, runtime dependencies and scanner rules intact', () => {
+    const required = ['com.squareup.okhttp3:okhttp:3.12.12', 'net.lingala.zip4j:zip4j:2.11.5', 'com.squareup.leakcanary:leakcanary-android:2.14'];
+    const { root, path } = fixture({ sdkLibraries: ['runtime.aar'], excludeMaven: [...required, coordinate],
+      abiFilters: ['arm64-v8a'], keepClasses: ['example.scanner.**'] });
+    const profile = readOptimizationConfig(path);
+    const config = debugOptimization(profile);
+    expect(config).toEqual({ ...profile, sdkLibraries: ['runtime.aar', debugServer], excludeMaven: [coordinate],
+      keepClasses: ['example.scanner.**', 'kotlin.**', 'kotlinx.**'] });
+    expect(debugOptimization(config)).toEqual(config);
+    expect(profile.sdkLibraries).toEqual(['runtime.aar']);
+    expect(profile.excludeMaven).toEqual([...required, coordinate]);
+    const script = 'targetSdk 34\n' + tree + profile.excludeMaven.map(dep => 'implementation "' + dep + '"\n').join('');
+    const result = convergeDependencies(script, '', ['runtime.aar', debugServer, 'unused.aar'], config);
+    expect(result.excludedSdkLibraries).toEqual(['unused.aar']);
+    expect(result.removedMaven).toEqual([coordinate]);
+    const main = join(root, 'app/src/main');
+    mkdirSync(join(main, 'res/drawable'), { recursive: true });
+    mkdirSync(join(main, 'res/mipmap-xxxhdpi'));
+    writeFileSync(join(main, 'res/mipmap-xxxhdpi/uxbuilder_launcher.png'), 'icon');
+    writeFileSync(join(main, 'AndroidManifest.xml'), '<manifest><application></application></manifest>');
+    writeFileSync(join(root, 'app/build.gradle'), result.app);
+    configureOptimization(root, config, {});
+    configureDebugBase(root);
+    expect(readFileSync(join(root, 'app/build.gradle'), 'utf8')).toContain('targetSdk 33');
+    const rules = readFileSync(join(root, 'app/uxbuilder-rules.pro'), 'utf8');
+    for (const name of config.keepClasses!) expect(rules).toContain('-keep class ' + name + ' { *; }');
+  });
+});
+
 describe('P6 opt-in optimization', () => {
   it('targets Release R8 without changing Debug or losing reflection rules', () => {
     const { root, path } = fixture({ keepClasses: ['cn.example.**'] });

@@ -1,6 +1,8 @@
 import { constants, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, realpathSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { debugOptimization, debugServer } from './debug-base.js';
+import { recordBase } from './base-install.js';
 import { compileProject } from './compiler.js';
 import { buildAndroidOffline, preflightAndroidBuild } from './gradle.js';
 import { findAndroidTools } from './apk-validation.js';
@@ -58,7 +60,7 @@ function within(parent: string, child: string): boolean {
 }
 
 type BuildReport = {
-  passed: boolean; buildKind: 'business'; buildType: 'debug' | 'release'; workspace: string;
+  debugBase?: boolean; passed: boolean; buildKind: 'business'; buildType: 'debug' | 'release'; workspace: string;
   stages: { name: string; passed: boolean; durationMs: number }[];
   applicationId: string; versionCode?: number; versionName?: string;
   compileReport?: string; gradleReport?: string; businessAssemblyReport?: string; apkValidationReport?: string;
@@ -69,7 +71,15 @@ type BuildReport = {
 type BuildServices = Partial<{ compile: typeof compileProject; build: typeof buildAndroidOffline; preflight: typeof preflightAndroidBuild }>;
 
 export function buildProject(configFile: string, services: BuildServices = {}): BuildReport {
+  return runBuild(readBuildConfig(configFile), services, false);
+}
+
+export function buildBase(configFile: string, services: BuildServices = {}) {
   const config = readBuildConfig(configFile);
+  return runBuild({ ...config, buildType: 'debug', signing: undefined }, services, true);
+}
+
+function runBuild(config: BuildConfig, services: BuildServices, debugBase: boolean): BuildReport {
   const registry = new SdkRegistry();
   const redact = signingRedactor();
   // Check the destination before creating anything, including aliases through existing parents.
@@ -82,11 +92,11 @@ export function buildProject(configFile: string, services: BuildServices = {}): 
     if (within(actual, root) || within(root, actual)) throw new Error('Build workspace must be separate from project, SDK and toolchain');
   }
   mkdirSync(root, { recursive: true });
-  const workspace = mkdtempSync(join(root, 'p9-'));
+  const workspace = mkdtempSync(join(root, debugBase ? 'p10-' : 'p9-'));
   const reports = join(workspace, 'reports'), artifacts = join(workspace, 'artifacts');
   mkdirSync(reports); mkdirSync(artifacts);
   const reportPath = join(reports, 'build-report.json');
-  const report: BuildReport = { passed: false, buildKind: 'business', buildType: config.buildType, workspace,
+  const report: BuildReport = { ...(debugBase ? { debugBase: true } : {}), passed: false, buildKind: 'business', buildType: config.buildType, workspace,
     applicationId: config.applicationId, stages: [], validationPassed: false, businessVerified: false };
   function saveReport() {
     const json = JSON.stringify(report, (_key, value: unknown) => typeof value === 'string' ? redact(value) : value, 2);
@@ -119,14 +129,20 @@ export function buildProject(configFile: string, services: BuildServices = {}): 
         const stat = lstatSync(join(config.hbuilderx, name));
         if (stat.isSymbolicLink() || (name === 'plugins' ? !stat.isDirectory() : !stat.isFile() || !stat.size)) throw new Error('Invalid HBuilderX installation');
       }
-      if (config.optimizationConfig) readOptimizationConfig(config.optimizationConfig);
+      const profile = config.optimizationConfig ? readOptimizationConfig(config.optimizationConfig) : undefined;
+      if (debugBase) debugOptimization(profile);
       if (config.buildType === 'release') {
         const signing = readSigningEnvironment(process.env, config.signing);
         if ([root, registry.root].some(path => within(path, signing.keystore))) throw new Error('Signing keystore must be outside workspaces and SDK');
         const tools = findAndroidTools(config.androidSdk);
         if (!tools.aapt2 || !tools.zipalign || !tools.apksignerJar) throw new Error('Release requires installed aapt2, zipalign and apksigner.jar');
       }
-      (services.preflight ?? preflightAndroidBuild)(config, registry);
+      const environment = (services.preflight ?? preflightAndroidBuild)(config, registry);
+      if (debugBase) {
+        const tools = findAndroidTools(config.androidSdk);
+        if (!tools.aapt2 || !tools.zipalign || !tools.apksignerJar) throw new Error('Custom base requires aapt2, zipalign and apksigner.jar');
+        if (!lstatSync(join(environment.sdkRoot, 'SDK/libs', debugServer)).isFile()) throw new Error('Missing debug server');
+      }
     });
     const compileRoot = join(workspace, 'compile');
     mkdirSync(compileRoot);
@@ -143,7 +159,7 @@ export function buildProject(configFile: string, services: BuildServices = {}): 
     const gradleRoot = join(workspace, 'gradle');
     mkdirSync(gradleRoot);
     const built = step('gradle', () => (services.build ?? buildAndroidOffline)({
-      sdkVersion: config.sdkVersion, androidSdk: config.androidSdk, javaHome: config.javaHome, workspace: gradleRoot,
+      debugBase, sdkVersion: config.sdkVersion, androidSdk: config.androidSdk, javaHome: config.javaHome, workspace: gradleRoot,
       gradleUserHome: config.gradleUserHome, buildType: config.buildType, optimizationConfig: config.optimizationConfig, signing: config.signing,
       business: { output: compiled.output, applicationId: config.applicationId, iconRoot },
     }, registry));
@@ -151,17 +167,19 @@ export function buildProject(configFile: string, services: BuildServices = {}): 
     step('artifacts', () => {
       if (!built.passed || built.buildKind !== 'business' || built.buildType !== config.buildType || built.applicationId !== config.applicationId ||
           built.versionCode !== report.versionCode || built.versionName !== report.versionName || !within(gradleRoot, built.workspace) ||
-          !within(built.workspace, built.project) || !within(built.workspace, built.apkPath) || (config.buildType === 'release' && !built.validationPassed)) {
-        throw new Error('Build identity, workspace or Release validation mismatch');
+          !within(built.workspace, built.project) || !within(built.workspace, built.apkPath) || (debugBase && (!built.debugBase || !built.baseOptimization)) ||
+          ((debugBase || config.buildType === 'release') && !built.validationPassed)) {
+        throw new Error('Build identity, workspace or APK validation mismatch');
       }
-      report.apkPath = collect(built.apkPath, 'app-' + config.buildType + '.apk');
+      report.apkPath = collect(built.apkPath, debugBase ? 'android_debug.apk' : 'app-' + config.buildType + '.apk');
       report.apkSize = built.apkSize; report.apkSha256 = built.apkSha256; report.validationPassed = built.validationPassed;
       report.compileReport = collect(report.compileReport!, 'compile-report.json');
       report.gradleReport = collect(report.gradleReport!, 'gradle-build-report.json');
       report.businessAssemblyReport = collect(built.businessAssemblyReport!, 'business-report.json');
-      if (config.buildType === 'release') report.apkValidationReport = collect(join(built.workspace, 'reports/apk-validation-report.json'), 'apk-validation-report.json');
+      if (debugBase || config.buildType === 'release') report.apkValidationReport = collect(join(built.workspace, 'reports/apk-validation-report.json'), 'apk-validation-report.json');
       if (config.buildType === 'release' && built.r8Enabled) report.mappingPath = collect(join(built.project, 'app/build/outputs/mapping/release/mapping.txt'), 'mapping.txt');
     });
+    if (debugBase) step('register-base', () => recordBase(config, workspace, iconRoot, report.apkSha256!, built.baseOptimization!));
     report.passed = true;
     saveReport();
     return report;
