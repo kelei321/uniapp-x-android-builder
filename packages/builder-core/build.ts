@@ -1,5 +1,6 @@
 import { closeSync, constants, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, realpathSync, unlinkSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
+import { diagnoseFailure } from './diagnostics.js';
 import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { debugOptimization, debugServer } from './debug-base.js';
@@ -81,7 +82,14 @@ type BuildReport = {
   gradleCacheHits?: number;
   cacheWarning?: string;
   delivery?: { path: string } | { error: string };
+  diagnosis?: ReturnType<typeof diagnoseFailure>;
 };
+
+export class BuildFailure extends Error {
+  constructor(readonly diagnosis: ReturnType<typeof diagnoseFailure>, readonly detail: string) {
+    super(diagnosis.title + ' · ' + diagnosis.source + '\n' + diagnosis.advice + '\n' + detail);
+  }
+}
 
 type BuildServices = Partial<{
   rebuild: boolean;
@@ -282,7 +290,9 @@ function runBuild(config: BuildConfig, services: BuildServices, debugBase: boole
   } catch (error) {
     report.failedStage = stage;
     report.failure = redact(error instanceof Error ? error.message : String(error));
+    const diagnosis = diagnoseFailure(workspace, stage, report.failure);
+    report.diagnosis = diagnosis;
     saveReport();
-    throw new Error(report.failure + '; pipeline report: ' + reportPath);
+    throw new BuildFailure(diagnosis, report.failure + '; pipeline report: ' + reportPath);
   }
 }

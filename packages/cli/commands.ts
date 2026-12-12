@@ -1,6 +1,6 @@
 import { ProfileRegistry } from '../builder-core/profiles.js';
 import { auditPermissions } from '../builder-core/permissions.js';
-import { cleanup, compare, exportSession, history, reinstall } from '../builder-core/history.js';
+import { cleanup, compare, diagnoseSession, exportSession, history, reinstall } from '../builder-core/history.js';
 import { compileProject } from '../builder-core/compiler.js';
 import { buildAndroidOffline } from '../builder-core/gradle.js';
 import { SdkRegistry } from '../builder-core/sdk/registry.js';
@@ -23,6 +23,7 @@ Builds (choose one source: --config <path> | --profile <name> | --current):
   base install <source> [--device <serial>] Install the verified base
   history list <source>                     List completed sessions, newest first
   permissions [id] <source>                 Audit project or compare it with a built APK
+  history diagnose <id> <source>            Explain a failed build and suggest a fix
   history export <id> <source>              Copy a verified APK to outputDir
   history compare <from> <to> <source>      Compare two sessions
   history install <id> <source> [--device <serial>]
@@ -79,8 +80,8 @@ export function runCli(args: readonly string[], version: string): CliResult {
       const id = audit && args[1] && !args[1].startsWith('--') ? args[1] : undefined;
       const base = args[0] === 'base';
       const action = args[0] === 'history' ? args[1] : undefined;
-      if (args[0] === 'history' && (!action || !['list', 'compare', 'export', 'install', 'preview', 'clean'].includes(action))) {
-        throw new Error('Usage: history list | compare | export | install | preview | clean');
+      if (args[0] === 'history' && (!action || !['list', 'compare', 'diagnose', 'export', 'install', 'preview', 'clean'].includes(action))) {
+        throw new Error('Usage: history list | compare | diagnose | export | install | preview | clean');
       }
       const install = (base || !!action) && args[1] === 'install';
       const offset = action === 'list' ? 2 : action === 'compare' || action === 'clean' ? 4 : 3;
@@ -108,6 +109,7 @@ export function runCli(args: readonly string[], version: string): CliResult {
         let result;
         if (action === 'list') result = history(config);
         else if (action === 'compare') result = compare(config, id, args[3]!);
+        else if (action === 'diagnose') result = diagnoseSession(config, id);
         else if (action === 'export') result = exportSession(config, id);
         else if (action === 'install') result = reinstall(config, id, device);
         else result = cleanup(config, id, action === 'clean' ? Number(args[3]) : undefined);

@@ -300,9 +300,10 @@ describe('configured source-to-APK builds', () => {
   });
   it('retains actionable preflight failure and never starts compilation', () => {
     const f = fixture(); f.services.preflight.mockImplementation(() => { throw Error('GRADLE_DISTRIBUTION_NOT_CACHED: Gradle 8.14.3'); });
-    expect(() => buildProject(f.file, f.services)).toThrow('pipeline report:');
+    expect(() => buildProject(f.file, f.services)).toThrow(/wrapper\/dists[\s\S]+pipeline report:/);
     expect(f.services.compile).not.toHaveBeenCalled(); expect(f.services.build).not.toHaveBeenCalled();
-    expect(failureReport(f.root)).toMatchObject({ passed: false, failedStage: 'preflight', failure: expect.stringContaining('NOT_CACHED') });
+    expect(failureReport(f.root)).toMatchObject({ passed: false, failedStage: 'preflight', failure: expect.stringContaining('NOT_CACHED'),
+      diagnosis: { code: 'GRADLE_DISTRIBUTION', source: 'build-report.json' } });
   });
   it('rejects missing signing configuration before compilation, without falling back to Debug', () => {
     const f = fixture('release'); for (const key of ['KEYSTORE', 'KEY_ALIAS', 'STORE_PASSWORD', 'KEY_PASSWORD']) vi.stubEnv('UXBUILDER_ANDROID_' + key, undefined);

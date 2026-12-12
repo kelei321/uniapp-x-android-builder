@@ -6,6 +6,7 @@ import { adb, installOnDevice } from './devices.js';
 import { SdkRegistry } from './sdk/registry.js';
 import { validateApk } from './apk-validation.js';
 import { asObject, readObject } from './jsonc.js';
+import { diagnoseFailure, logFolder } from './diagnostics.js';
 
 const sessionPattern = /^p(?:9|10)-[\w-]{6}$/;
 const stat = (path: string) => lstatSync(path, { throwIfNoEntry: false });
@@ -17,17 +18,7 @@ function root(config: BuildConfig) {
   return realpathSync(config.workspace);
 }
 
-function logFolder(workspace: string, stage: 'compile' | 'gradle') {
-  const dir = join(workspace, stage);
-  if (!stat(dir)?.isDirectory()) return;
-  const pattern = stage === 'compile' ? /^p3-[\w-]{6}$/ : /^p5-[\w-]{6}$/;
-  const name = readdirSync(dir).find(item => pattern.test(item));
-  if (!name || !stat(join(dir, name))?.isDirectory()) return;
-  const path = join(dir, name, 'reports');
-  if (stat(path)?.isDirectory()) return path;
-}
-
-export function readSession(config: BuildConfig, id: string) {
+function sessionReport(config: BuildConfig, id: string) {
   const dir = root(config);
   if (!dir || typeof id !== 'string' || !sessionPattern.test(id)) throw new Error('无效的构建编号');
   const workspace = join(dir, id);
@@ -38,13 +29,26 @@ export function readSession(config: BuildConfig, id: string) {
   if (!file?.isFile() || file.size > 1024 * 1024) throw new Error('构建报告不可用');
   const r = readObject(report);
   const base = id.startsWith('p10-');
-  const { buildType, passed, versionName, versionCode, apkSha256, apkSize } = r;
+  const { buildType, passed } = r;
   if (r.workspace !== workspace || r.applicationId !== config.applicationId || r.buildKind !== 'business' ||
       (buildType !== 'debug' && buildType !== 'release') || base !== (r.debugBase === true) ||
       (base && buildType !== 'debug') || typeof passed !== 'boolean' || !Array.isArray(r.stages)) {
     throw new Error('构建记录与配置不符');
   }
-  const durationMs = r.stages.reduce((sum: number, item: unknown) => {
+  return { workspace, report, base, file, r, buildType: buildType as BuildConfig['buildType'], passed, stages: r.stages };
+}
+
+export function diagnoseSession(config: BuildConfig, id: string) {
+  const { workspace, passed, r } = sessionReport(config, id);
+  if (passed) throw new Error('请选择失败的构建记录');
+  const stage = typeof r.failedStage === 'string' ? r.failedStage : 'unknown';
+  return { id, stage, ...diagnoseFailure(workspace, stage, typeof r.failure === 'string' ? r.failure : '') };
+}
+
+export function readSession(config: BuildConfig, id: string) {
+  const { workspace, report, base, file, r, buildType, passed, stages } = sessionReport(config, id);
+  const { versionName, versionCode, apkSha256, apkSize } = r;
+  const durationMs = stages.reduce((sum: number, item: unknown) => {
     const { durationMs } = asObject(item, 'stage');
     if (typeof durationMs !== 'number' || !Number.isSafeInteger(durationMs) || durationMs < 0) throw new Error('无效的构建耗时');
     return sum + durationMs;
@@ -55,7 +59,7 @@ export function readSession(config: BuildConfig, id: string) {
   const apk = stat(artifacts)?.isDirectory() && stat(path);
   const available = size && path === r.apkPath && apk && apk.isFile() && apk.size === size;
   const checksum = typeof apkSha256 === 'string' && /^[a-f0-9]{64}$/.test(apkSha256) ? apkSha256 : undefined;
-  return { id, workspace, report, finished: file.mtime.toISOString(), base, buildType: buildType as BuildConfig['buildType'], passed, durationMs,
+  return { id, workspace, report, finished: file.mtime.toISOString(), base, buildType, passed, durationMs,
     failedStage: typeof r.failedStage === 'string' ? r.failedStage : undefined,
     version: typeof versionName === 'string' ? versionName : undefined,
     code: typeof versionCode === 'number' ? versionCode : undefined,

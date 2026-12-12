@@ -38,7 +38,8 @@ function within(parent: string, child: string): boolean {
 }
 
 function requireDirectory(path: string, label: string): string {
-  const stat = lstatSync(path);
+  const stat = lstatSync(path, { throwIfNoEntry: false });
+  if (!stat) throw new Error('Missing or invalid ' + label + ': ' + path);
   if (!stat.isDirectory() || stat.isSymbolicLink()) throw new Error('Unsafe ' + label + ' directory: ' + path);
   return realpathSync(path);
 }

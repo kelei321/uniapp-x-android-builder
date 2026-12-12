@@ -1,14 +1,14 @@
 import { join } from 'node:path';
 import { existsSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
-import { buildBase, buildProject, readBuildConfig } from '../builder-core/build.js';
+import { buildBase, BuildFailure, buildProject, readBuildConfig } from '../builder-core/build.js';
 import { ProfileRegistry } from '../builder-core/profiles.js';
 import { inspectProject } from '../builder-core/project.js';
 import { preflightAndroidBuild } from '../builder-core/gradle.js';
 import { diagnoseEnvironment } from '../builder-core/doctor.js';
 import { readOptimizationConfig } from '../builder-core/optimization.js';
 import { signingRedactor } from '../builder-core/signing.js';
-import { cleanup, exportSession, history, locate, reinstall } from '../builder-core/history.js';
+import { cleanup, diagnoseSession, exportSession, history, locate, reinstall } from '../builder-core/history.js';
 import { auditPermissions } from '../builder-core/permissions.js';
 import { planPermissions, restorePermissions } from '../builder-core/permission-edit.js';
 import { baseReceipt, installBase } from '../builder-core/base-install.js';
@@ -47,6 +47,7 @@ export function perform(request: Request, send: Send) {
   if (request.action === 'history') return { entries: history(config) };
   if (request.id) {
     const { action, id } = request;
+    if (action === 'diagnose') return diagnoseSession(config, id);
     if (action === 'exportApk') {
       if (request.outputDir !== config.outputDir) throw new Error('输出目录已变化，请刷新配置');
       return { reveal: exportSession(config, id).path };
@@ -92,7 +93,8 @@ if (process.send && process.argv[1] && pathToFileURL(process.argv[1]).href === i
       send({ result: perform(request, send) });
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-      if (error instanceof DeviceSelectionError) send({ error: '设备已断开或未授权，请刷新设备。' });
+      if (error instanceof BuildFailure) send({ error: signingRedactor()(error.detail), diagnosis: error.diagnosis });
+      else if (error instanceof DeviceSelectionError) send({ error: '设备已断开或未授权，请刷新设备。' });
       else if (message.includes('INSTALL_FAILED_UPDATE_INCOMPATIBLE')) {
         send({ error: '设备上已有同包名但签名不同的应用。请核对签名，未卸载原应用。' });
       } else send({ error: signingRedactor()(message) });
