@@ -7,6 +7,7 @@ import { asObject, readObject } from './jsonc.js';
 import { applyBusinessPermissions, inspectProviderAuthorities, resolveSdkProviderConflict } from './manifest.js';
 import { ZipArchive } from './sdk/zip.js';
 import { selectSdkLibraries } from './dependencies.js';
+import { resolveNativeModules } from './native-modules.js';
 import { filterRuntimeRegistrations, pruneSampleModules, stripDemoLaunchSchemes, stripDemoPushPlaceholders } from './runtime.js';
 import { integrateUtsModules } from './uts.js';
 import { SdkRegistry } from './sdk/registry.js';
@@ -19,7 +20,8 @@ const sampleSources = new Set(['index.kt', 'pages', 'components', 'uni_modules',
 /** Apply the staged application to the same private SDK copy used for UTS modules.
  * The 4.87 sample source tree is entirely generated business code, not the SDK runtime.
  */
-export function assembleBusinessProject(options: { output: string; workspace: string; applicationId?: string; iconRoot?: string; optimization?: OptimizationConfig; buildType?: 'debug' | 'release' }, registry: Pick<SdkRegistry, 'verify'> = new SdkRegistry()) {
+export function assembleBusinessProject(options: { output: string; workspace: string; applicationId?: string; iconRoot?: string;
+  sourceModules?: Record<string, unknown>; optimization?: OptimizationConfig; buildType?: 'debug' | 'release' }, registry: Pick<SdkRegistry, 'verify'> = new SdkRegistry()) {
   if (options.iconRoot !== undefined && options.applicationId === undefined) throw new Error('Icon root requires applicationId');
   if (options.optimization && (!options.applicationId || !options.iconRoot)) throw new Error('Optimization requires application identity and icons');
   const uts = integrateUtsModules(options, registry);
@@ -72,33 +74,37 @@ export function assembleBusinessProject(options: { output: string; workspace: st
     let permissions: string[] | undefined;
     let icons: ReturnType<typeof configureIcons> | undefined;
     let optimization: ReturnType<typeof configureOptimization> | undefined;
-    let runtimeConfiguration: { removedModules: string[]; retainedRegistrations: Record<string, string[]> } | undefined;
+    let runtimeConfiguration: { removedModules: string[]; retainedRegistrations: Record<string, string[]>;
+      nativeModules: ReturnType<typeof resolveNativeModules>['report'] } | undefined;
     if (identity) {
       const exported = readObject(join(apps, uts.appId, 'www/manifest.json'));
       const android = asObject(exported['app-android'] ?? {}, 'app-android');
       const distribute = asObject(android.distribute ?? {}, 'Android distribute');
       const result = applyBusinessPermissions(readFileSync(manifestPath, 'utf8'), distribute.permissions ?? []);
-      const declared = asObject(distribute.modules ?? {}, 'Android modules');
+      const exportedModules = asObject(distribute.modules ?? {}, 'Android modules');
       const settingsPath = join(uts.project, 'settings.gradle');
       const appGradlePath = join(uts.project, 'app/build.gradle');
       const uniGradlePath = join(uts.project, 'uniappx/build.gradle');
       const appManifestPath = join(uts.project, 'app/src/main/AndroidManifest.xml');
+      const plugins = uts.modules.map(module => module.id);
       const pruned = pruneSampleModules(readFileSync(settingsPath, 'utf8'), readFileSync(appGradlePath, 'utf8'),
-        readFileSync(uniGradlePath, 'utf8'), uts.modules.map(module => module.id));
+        readFileSync(uniGradlePath, 'utf8'), plugins);
+      const sdkLibs = join(uts.project, '..', 'SDK', 'libs');
+      const available = readdirSync(sdkLibs).filter(name => /\.(aar|jar)$/i.test(name));
+      const { declared, optimization: profile, report: nativeModules } = resolveNativeModules(
+        options.sourceModules, exportedModules, plugins, available, pruned.app + '\n' + pruned.uni, options.optimization);
       const registrations = filterRuntimeRegistrations(pruned.app, declared);
       let appXml = stripDemoPushPlaceholders(readFileSync(appManifestPath, 'utf8'), declared);
-      const sdkLibs = join(uts.project, '..', 'SDK', 'libs');
       const sourceTexts = Object.keys(sourceHashes).filter(path => path.endsWith('.kt')).map(path => readFileSync(join(java, path), 'utf8'));
       for (const module of uts.modules) {
         for (const file of module.files.filter(file => file.target.endsWith('.kt'))) {
           sourceTexts.push(readFileSync(join(uts.project, module.id, file.target), 'utf8'));
         }
       }
-      const { appGradle: selectedGradle, ...selection } = selectSdkLibraries(sdkLibs, Object.keys(declared), uts.modules, sourceTexts, registrations.gradle, options.optimization?.sdkLibraries);
-      const converged = options.optimization ? convergeDependencies(selectedGradle, pruned.uni,
-        readdirSync(sdkLibs).filter(name => /\.(aar|jar)$/i.test(name)), options.optimization) : undefined;
+      const { appGradle: selectedGradle, ...selection } = selectSdkLibraries(sdkLibs, Object.keys(declared), uts.modules, sourceTexts, registrations.gradle, profile?.sdkLibraries);
+      const converged = profile ? convergeDependencies(selectedGradle, pruned.uni, available, profile) : undefined;
       const retainedSdkLibraries = selection.retainedSdkLibraries;
-      if (options.optimization?.sdkLibraries) requireRuntimeRegistrations(sdkLibs, retainedSdkLibraries, registrations.retained);
+      if (profile?.sdkLibraries) requireRuntimeRegistrations(sdkLibs, retainedSdkLibraries, registrations.retained);
       const providers = retainedSdkLibraries.filter(name => name.endsWith('.aar')).flatMap(name => {
         const archive = new ZipArchive(readFileSync(join(sdkLibs, name)));
         return inspectProviderAuthorities(archive.file('AndroidManifest.xml').toString('utf8'), identity.applicationId, name);
@@ -123,9 +129,9 @@ export function assembleBusinessProject(options: { output: string; workspace: st
       writeFileSync(appManifestPath, appXml);
       writeFileSync(manifestPath, uniXml);
       if (options.iconRoot !== undefined) icons = configureIcons(uts.project, options.iconRoot, asObject(distribute.icons, 'Android icons'));
-      if (options.optimization) optimization = configureOptimization(uts.project, options.optimization, distribute, options.buildType);
+      if (profile) optimization = configureOptimization(uts.project, profile, distribute, options.buildType);
       permissions = result.permissions;
-      runtimeConfiguration = { removedModules: pruned.removedModules, retainedRegistrations: registrations.retained };
+      runtimeConfiguration = { removedModules: pruned.removedModules, retainedRegistrations: registrations.retained, nativeModules };
     }
     registry.verify('4.87');
     const report = {

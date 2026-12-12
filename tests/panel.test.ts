@@ -26,7 +26,7 @@ it('keeps masked signing prompts and passwords scoped to one Release worker', as
   });
   plugin.activate({ subscriptions: [] });
   const request = webView.onDidReceiveMessage.mock.calls[0]![0];
-  const release = { action: 'build', buildType: 'release' };
+  const release = { action: 'build', name: 'demo', buildType: 'release' };
   await request(release);
   expect(spawn).not.toHaveBeenCalled();
   expect(webView.postMessage).toHaveBeenCalledWith({ cancelled: true });
@@ -34,11 +34,21 @@ it('keeps masked signing prompts and passwords scoped to one Release worker', as
   expect(showInputBox).toHaveBeenCalledTimes(2);
   expect(showInputBox).toHaveBeenCalledWith({ password: true, prompt: expect.stringContaining('Key Password') });
   expect(spawn.mock.calls[0]![2].env).toEqual({ ...env, UXBUILDER_ANDROID_KEY_PASSWORD: ' key ' });
-  expect(worker.send).toHaveBeenCalledWith({ action: 'build', buildType: 'release' });
+  expect(worker.send).toHaveBeenCalledWith(release);
+  const artifact = { apk: 'app-release.apk', project: 'demo', applicationId: 'sample.app', apkSha256: 'digest' };
+  worker.emit('message', { result: { apk: artifact.apk, artifact } });
+  expect(webView.postMessage).toHaveBeenLastCalledWith({ result: { apk: artifact.apk } });
+  const install = { ...release, action: 'installApp', serial: 'phone', artifact: { apk: 'untrusted.apk' } };
+  await request(install);
+  expect(worker.send).toHaveBeenLastCalledWith({ ...install, artifact });
+  expect(spawn.mock.calls[1]![2].env).toEqual({});
+  worker.emit('message', { result: { installed: true } });
+  await request({ ...install, name: 'other' });
+  expect(worker.send).toHaveBeenLastCalledWith({ ...install, name: 'other', artifact: undefined });
   worker.emit('message', { result: {} });
   await request({ action: 'base', buildType: 'release' });
   expect(showInputBox).toHaveBeenCalledTimes(2);
-  expect(spawn.mock.calls[1]![2].env).toEqual({});
+  expect(spawn.mock.lastCall![2].env).toEqual({});
   expect(env).toEqual({ UXBUILDER_ANDROID_STORE_PASSWORD: 'inherited' });
 });
 

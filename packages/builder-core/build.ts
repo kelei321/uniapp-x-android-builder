@@ -3,6 +3,7 @@ import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { debugOptimization, debugServer } from './debug-base.js';
 import { recordBase } from './base-install.js';
+import { sourceModules } from './native-modules.js';
 import { compileProject } from './compiler.js';
 import { buildAndroidOffline, preflightAndroidBuild } from './gradle.js';
 import { findAndroidTools } from './apk-validation.js';
@@ -176,7 +177,8 @@ function runBuild(config: BuildConfig, services: BuildServices, debugBase: boole
     const built = step('gradle', () => (services.build ?? buildAndroidOffline)({
       debugBase, sdkVersion: config.sdkVersion, androidSdk: config.androidSdk, javaHome: config.javaHome, workspace: gradleRoot,
       gradleUserHome: config.gradleUserHome, buildType: config.buildType, optimizationConfig: config.optimizationConfig, signing: config.signing,
-      business: { output: compiled.output, applicationId: config.applicationId, iconRoot },
+      business: { output: compiled.output, applicationId: config.applicationId, iconRoot,
+        sourceModules: sourceModules(iconRoot, compiled.artifacts.appId) },
     }, registry));
     report.gradleReport = join(built.workspace, 'reports/gradle-build-report.json');
     step('artifacts', () => {
