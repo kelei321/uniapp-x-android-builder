@@ -125,6 +125,7 @@ button:not(:disabled):hover { background:var(--tint) }
 <label for="applicationId">Android 包名</label><input type="text" id="applicationId" placeholder="com.example.shop" spellcheck="false">
 <label for="buildType">应用类型</label><select id="buildType"><option value="debug">调试应用 · Debug</option><option value="release">正式应用 · Release</option></select>
 <label for="workspace">构建目录</label><div class="row"><input type="text" id="workspace" placeholder="项目外的独立目录"><button data-pick="workspace">选择</button></div>
+<label for="outputDir">APK 输出目录（可选）</label><div class="row"><input type="text" id="outputDir" placeholder="留空不导出副本"><button data-pick="outputDir">选择</button></div>
 <p class="hint">保存为本地配置副本，原配置文件不变。</p>
 </div>
 <div id="assets" hidden>
@@ -222,7 +223,7 @@ function showSummary() {
   $('use').disabled = item.name === current
   status('')
 }
-const paths = ['project','workspace','hbuilderx','androidSdk','javaHome','gradleUserHome']
+const paths = ['project','workspace','outputDir','hbuilderx','androidSdk','javaHome','gradleUserHome']
 function tab(id) {
   for (const button of document.querySelectorAll('[data-tab]')) {
     const selected = button.dataset.tab === id
@@ -351,7 +352,7 @@ function saveEditor() {
   for (const id of paths) {
     const path = $(id).value.trim()
     if (path) config[id] = path
-    else if (id !== 'gradleUserHome') return invalid(id === 'project' || id === 'workspace' ? 'general' : 'tools',id,'请选择' + $(id).labels[0].textContent + '。')
+    else if (id !== 'gradleUserHome' && id !== 'outputDir') return invalid(id === 'project' || id === 'workspace' ? 'general' : 'tools',id,'请选择' + $(id).labels[0].textContent + '。')
   }
   if ($('signature').value === 'file') {
     const keystore = $('keystore').value.trim(), keyAlias = $('keyAlias').value

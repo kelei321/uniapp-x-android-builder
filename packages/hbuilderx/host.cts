@@ -37,26 +37,27 @@ function activate(context: { subscriptions: unknown[] }) {
   let busy = false;
   let workspace: string | undefined;
   let apk: string | undefined;
+  let delivery: string | undefined;
   let report: string | undefined;
   let app: { profile: string; artifact: AppArtifact } | undefined;
 
   const cleanEnv = Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^UXBUILDER_ANDROID_/i.test(name)));
   view.onDidReceiveMessage(async message => {
     const action = message?.action;
-    if (action === 'output' || action === 'logs') {
-      const target = action === 'output' ? apk : report ?? workspace;
+    if (action === 'delivery' || action === 'output' || action === 'logs') {
+      const target = action === 'delivery' ? delivery : action === 'output' ? apk : report ?? workspace;
       if (target) child.execFile(path.join(process.env.SystemRoot!, 'explorer.exe'),
         target === workspace ? [target] : ['/select,', target], { windowsHide: true, env: cleanEnv });
       return;
     }
-    const history = ['history', 'apk', 'report', 'compileLogs', 'gradleLogs', 'preview', 'clean', 'installHistory'].includes(action);
+    const history = ['history', 'exportApk', 'apk', 'report', 'compileLogs', 'gradleLogs', 'preview', 'clean', 'installHistory'].includes(action);
     const permissions = ['audit', 'planPermissions', 'applyPermissions', 'restorePermissions'].includes(action);
     if (!history && !permissions && !['list', 'describe', 'check', 'build', 'base', 'devices', 'installBase', 'installApp'].includes(action)) return;
     if (busy) {
       view.postMessage({ error: '打包任务仍在运行，请稍后刷新' });
       return;
     }
-    if (['list', 'describe', 'build', 'base'].includes(action)) workspace = apk = report = undefined;
+    if (['list', 'describe', 'build', 'base'].includes(action)) workspace = apk = delivery = report = undefined;
     if (['list', 'describe', 'build'].includes(action)) app = undefined;
     busy = true;
     let env = cleanEnv;
@@ -86,7 +87,7 @@ function activate(context: { subscriptions: unknown[] }) {
       busy = false;
       view.postMessage(response);
     }
-    worker.on('message', (data: { workspace?: string; result?: { apk?: string; report?: string; artifact?: AppArtifact; reveal?: string }; error?: string }) => {
+    worker.on('message', (data: { workspace?: string; result?: { apk?: string; delivery?: { path?: string }; report?: string; artifact?: AppArtifact; reveal?: string }; error?: string }) => {
       if (data.result?.reveal) {
         const file = data.result.reveal;
         child.execFile(path.join(process.env.SystemRoot!, 'explorer.exe'),
@@ -95,6 +96,7 @@ function activate(context: { subscriptions: unknown[] }) {
       if (data.workspace) workspace = data.workspace;
       if (typeof data.result?.apk === 'string') {
         apk = data.result.apk;
+        delivery = data.result.delivery?.path;
         report = data.result.report;
         if (action === 'build' && message.name && data.result.artifact) {
           app = { profile: message.name, artifact: data.result.artifact };

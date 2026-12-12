@@ -8,13 +8,13 @@ import { preflightAndroidBuild } from '../builder-core/gradle.js';
 import { diagnoseEnvironment } from '../builder-core/doctor.js';
 import { readOptimizationConfig } from '../builder-core/optimization.js';
 import { signingRedactor } from '../builder-core/signing.js';
-import { cleanup, history, locate, reinstall } from '../builder-core/history.js';
+import { cleanup, exportSession, history, locate, reinstall } from '../builder-core/history.js';
 import { auditPermissions } from '../builder-core/permissions.js';
 import { planPermissions, restorePermissions } from '../builder-core/permission-edit.js';
 import { baseReceipt, installBase } from '../builder-core/base-install.js';
 import { DeviceSelectionError, installApp, listDevices, type AppArtifact } from '../builder-core/devices.js';
 
-type Request = { action: string; name?: string; project?: string; applicationId?: string; buildType?: string;
+type Request = { action: string; name?: string; outputDir?: string; project?: string; applicationId?: string; buildType?: string;
   selection?: string[]; token?: string; backup?: string;
   id?: string; bytes?: number; rebuild?: boolean; serial?: string; artifact?: AppArtifact };
 type Send = (message: Record<string, unknown>) => void;
@@ -32,7 +32,7 @@ export function perform(request: Request, send: Send) {
   if (request.action === 'describe') {
     const opt = config.optimizationConfig ? readOptimizationConfig(config.optimizationConfig) : undefined;
     const info = inspectProject(project);
-    return { project, applicationId, buildType, sdkVersion, version: info.versionName, hasBase: existsSync(baseReceipt(config)),
+    return { project, applicationId, buildType, sdkVersion, outputDir: config.outputDir, version: info.versionName, hasBase: existsSync(baseReceipt(config)),
       abi: opt?.abiFilters?.join(', ') ?? '按项目配置', minify: opt?.minify };
   }
   if (request.project !== project || request.applicationId !== applicationId || request.buildType !== buildType) {
@@ -47,6 +47,10 @@ export function perform(request: Request, send: Send) {
   if (request.action === 'history') return { entries: history(config) };
   if (request.id) {
     const { action, id } = request;
+    if (action === 'exportApk') {
+      if (request.outputDir !== config.outputDir) throw new Error('输出目录已变化，请刷新配置');
+      return { reveal: exportSession(config, id).path };
+    }
     if (action === 'apk' || action === 'report' || action === 'compileLogs' || action === 'gradleLogs') {
       return { reveal: locate(config, id, action) };
     }
@@ -74,7 +78,7 @@ export function perform(request: Request, send: Send) {
   if (request.action !== 'base' && request.action !== 'build') throw new Error('未知构建操作');
   const build = request.action === 'base' ? buildBase : buildProject;
   const report = build(file, { rebuild: request.rebuild === true, onStage: (stage, workspace) => send({ stage, workspace }) });
-  return { apk: report.apkPath, size: report.apkSize, report: join(report.workspace, 'reports/build-report.json'),
+  return { apk: report.apkPath, delivery: report.delivery, size: report.apkSize, report: join(report.workspace, 'reports/build-report.json'),
     artifact: request.action === 'build' && report.apkPath && report.apkSha256
       ? { project, applicationId, apk: report.apkPath, apkSha256: report.apkSha256 } : undefined,
     stages: report.stages, validated: report.validationPassed, exportStatus: report.exportCache?.status,

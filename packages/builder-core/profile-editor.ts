@@ -1,6 +1,6 @@
 import { lstatSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { dirname, isAbsolute, join } from 'node:path';
-import { buildWorkspace, parseBuildConfig, readBuildConfig } from './build.js';
+import { buildWorkspace, outputDirectory, parseBuildConfig, readBuildConfig } from './build.js';
 import { SdkRegistry } from './sdk/registry.js';
 import { asObject } from './jsonc.js';
 import { parseOptimizationConfig, readOptimizationConfig } from './optimization.js';
@@ -35,7 +35,7 @@ export function writeProfile(root: string, draft: unknown, previous?: string) {
   const form = asObject(draft, '配置');
   const raw = asObject(form.config, '项目配置');
   if (raw.optimizationConfig !== undefined) throw new Error('不能通过面板指定优化文件。');
-  for (const key of ['project', 'workspace', 'androidSdk', 'javaHome', 'gradleUserHome', 'hbuilderx']) {
+  for (const key of ['project', 'workspace', 'outputDir', 'androidSdk', 'javaHome', 'gradleUserHome', 'hbuilderx']) {
     const value = raw[key];
     if (value !== undefined && (typeof value !== 'string' || !isAbsolute(value))) throw new Error(key + ' 需要绝对路径。');
   }
@@ -51,6 +51,7 @@ export function writeProfile(root: string, draft: unknown, previous?: string) {
     if (directory && !lstatSync(directory, { throwIfNoEntry: false })?.isDirectory()) throw new Error('目录不可用：' + directory);
   }
   buildWorkspace(config, new SdkRegistry().root);
+  if (config.outputDir) outputDirectory(config);
   const prior = previous ? readOptimizationConfig(previous) : undefined;
   const minify = form.minify ?? (config.buildType === 'release');
   const optimization = parseOptimizationConfig({ ...prior, abiFilters: form.abiFilters, minify });

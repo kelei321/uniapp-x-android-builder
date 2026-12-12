@@ -4,7 +4,7 @@ import { dirname, join } from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
 import { emptyApkValidation } from '../packages/builder-core/apk-validation.js';
 import { readBuildConfig } from '../packages/builder-core/build.js';
-import { cleanup, history, locate, reinstall } from '../packages/builder-core/history.js';
+import { cleanup, exportSession, history, locate, reinstall } from '../packages/builder-core/history.js';
 import { runCli } from '../packages/cli/commands.js';
 
 const roots: string[] = [];
@@ -50,6 +50,23 @@ it('reads successful and failed sessions without trusting foreign or malformed r
   expect(JSON.parse(result.stdout)).toMatchObject({ before: { size: 3 }, after: { failedStage: 'compile' }, durationDeltaMs: 0 });
   expect(() => locate(config, 'p9-abcdef', 'apk')).toThrow();
   expect(() => cleanup(config, '../p9-123456', 4)).toThrow();
+});
+
+it('refuses missing or substituted APKs and output paths inside protected directories', () => {
+  const { config, id, apkPath, data } = fixture();
+  expect(() => exportSession(config, id)).toThrow('输出目录');
+  for (const outputDir of [config.project, data.workspace, config.androidSdk]) {
+    expect(() => exportSession({ ...config, outputDir }, id)).toThrow('分开');
+  }
+  config.outputDir = join(dirname(config.workspace), 'out');
+  symlinkSync(data.workspace, config.outputDir, 'junction');
+  expect(() => exportSession(config, id)).toThrow('链接');
+  config.outputDir = join(dirname(config.workspace), 'safe');
+  put(apkPath, 'bad');
+  expect(() => exportSession(config, id)).toThrow('不符');
+  rmSync(apkPath);
+  expect(() => exportSession(config, id)).toThrow('缺失');
+  expect(existsSync(config.outputDir)).toBe(false);
 });
 
 it('previews and removes only the isolated copy after matching confirmation', () => {

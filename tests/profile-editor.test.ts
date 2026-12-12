@@ -34,6 +34,16 @@ function config() {
     sdkVersion: '4.87', buildType: 'release', signing: { keystore: join(root, 'test.jks'), keyAlias: 'private-alias' } };
 }
 
+it('saves, reopens and clears an optional delivery directory', () => {
+  const outputDir = join(root, '交付');
+  registry.save('demo', { config: { ...config(), outputDir } });
+  const saved = editProfile(registry.config('demo'));
+  expect(saved.config.outputDir).toBe(outputDir);
+  expect(perform({ action: 'describe', name: 'demo' }, vi.fn())).toMatchObject({ outputDir });
+  registry.save('demo', { config: config() }, saved.revision);
+  expect(readBuildConfig(registry.config('demo')).outputDir).toBeUndefined();
+});
+
 it('previews, saves and resets independent launcher and splash overrides', () => {
   const icon = join(root, 'icon.png'), logo = join(root, 'logo.png');
   const image = new PNG({ width: 192, height: 192, fill: true });

@@ -1,4 +1,5 @@
-import { constants, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, realpathSync, writeFileSync } from 'node:fs';
+import { closeSync, constants, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, realpathSync, unlinkSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { debugOptimization, debugServer } from './debug-base.js';
@@ -15,6 +16,7 @@ import { SdkRegistry } from './sdk/registry.js';
 import { readSigningEnvironment, signingRedactor } from './signing.js';
 
 export type BuildConfig = {
+  outputDir?: string;
   launch?: Launch;
   project: string; hbuilderx: string; androidSdk: string; javaHome: string; workspace: string;
   sdkVersion: string; applicationId: string; buildType: 'debug' | 'release';
@@ -33,7 +35,7 @@ export function readBuildConfig(file: string): BuildConfig {
 }
 
 export function parseBuildConfig(raw: Record<string, unknown>, directory: string): BuildConfig {
-  const fields = ['project', 'hbuilderx', 'androidSdk', 'javaHome', 'workspace', 'sdkVersion', 'applicationId', 'buildType', 'gradleUserHome', 'optimizationConfig', 'signing', 'launch'];
+  const fields = ['project', 'hbuilderx', 'androidSdk', 'javaHome', 'workspace', 'outputDir', 'sdkVersion', 'applicationId', 'buildType', 'gradleUserHome', 'optimizationConfig', 'signing', 'launch'];
   for (const key of Object.keys(raw)) if (!fields.includes(key)) throw new Error('Unsupported build config field: ' + key);
   function string(value: unknown, label: string): string {
     if (typeof value !== 'string' || !value.trim() || /[\x00-\x1f]/.test(value)) throw new Error('Invalid build config ' + label);
@@ -55,6 +57,7 @@ export function parseBuildConfig(raw: Record<string, unknown>, directory: string
     project: localPath(raw.project, 'project'), hbuilderx: localPath(raw.hbuilderx, 'hbuilderx'),
     androidSdk: localPath(raw.androidSdk, 'androidSdk'), javaHome: localPath(raw.javaHome, 'javaHome'),
     workspace: localPath(raw.workspace, 'workspace'), sdkVersion: raw.sdkVersion, applicationId, buildType,
+    ...(raw.outputDir !== undefined ? { outputDir: localPath(raw.outputDir, 'outputDir') } : {}),
     ...(raw.gradleUserHome !== undefined ? { gradleUserHome: localPath(raw.gradleUserHome, 'gradleUserHome') } : {}),
     ...(raw.optimizationConfig !== undefined ? { optimizationConfig: localPath(raw.optimizationConfig, 'optimizationConfig') } : {}),
     ...(signing ? { signing } : {}),
@@ -77,6 +80,7 @@ type BuildReport = {
   exportCache?: ReturnType<typeof compileProject>['cache'];
   gradleCacheHits?: number;
   cacheWarning?: string;
+  delivery?: { path: string } | { error: string };
 };
 
 type BuildServices = Partial<{
@@ -97,16 +101,66 @@ export function buildBase(configFile: string, services: BuildServices = {}) {
 }
 
 export function buildWorkspace(config: BuildConfig, sdkRoot: string) {
+  return isolatedDirectory(config, sdkRoot, 'workspace');
+}
+
+function isolatedDirectory(config: BuildConfig, sdkRoot: string, key: 'workspace' | 'outputDir') {
+  const output = key === 'outputDir';
+  const directory = config[key];
+  if (!directory) throw new Error('请先在配置中设置 APK 输出目录');
   // Check the destination before creating anything, including aliases through existing parents.
-  const root = join(realpathSync(dirname(config.workspace)), basename(config.workspace));
-  if (existsSync(root) && (!lstatSync(root).isDirectory() || lstatSync(root).isSymbolicLink())) throw new Error('Unsafe build workspace');
+  const root = join(realpathSync(dirname(directory)), basename(directory));
+  const stat = lstatSync(root, { throwIfNoEntry: false });
+  if (stat && !stat.isDirectory()) throw new Error(output ? 'APK 输出目录不能是文件或链接' : 'Unsafe build workspace');
   const forbidden = [config.project, config.hbuilderx, config.androidSdk, config.javaHome, sdkRoot,
     config.gradleUserHome ?? process.env.GRADLE_USER_HOME ?? join(homedir(), '.gradle')];
+  if (output) forbidden.push(config.workspace);
   for (const path of forbidden) {
     const actual = existsSync(path) ? realpathSync(path) : resolve(path);
-    if (within(actual, root) || within(root, actual)) throw new Error('Build workspace must be separate from project, SDK and toolchain');
+    if (within(actual, root) || within(root, actual)) throw new Error(output
+      ? 'APK 输出目录须与构建目录、项目和工具链分开' : 'Build workspace must be separate from project, SDK and toolchain');
   }
   return root;
+}
+
+export function outputDirectory(config: BuildConfig) {
+  return isolatedDirectory(config, new SdkRegistry().root, 'outputDir');
+}
+
+export function deliverApk(config: BuildConfig, apk: {
+  workspace: string; buildType: BuildConfig['buildType']; debugBase?: boolean;
+  apkPath?: string; apkSha256?: string; versionName?: string; versionCode?: number;
+}) {
+  const dir = outputDirectory(config);
+  if (!apk.apkPath || !apk.apkSha256 || !apk.versionName || !Number.isSafeInteger(apk.versionCode)) {
+    throw new Error('构建产物缺失或不完整，无法导出');
+  }
+  const version = apk.versionName.replace(/[^\p{L}\p{N}._-]+/gu, '_').slice(0, 64);
+  const kind = apk.debugBase ? 'base' : apk.buildType;
+  const name = [config.applicationId, version, apk.versionCode, kind, basename(apk.workspace)].join('-') + '.apk';
+  const path = join(dir, name);
+  // Write the exact bytes checked against the original build, even if the source changes later.
+  const bytes = readFileSync(apk.apkPath);
+  if (createHash('sha256').update(bytes).digest('hex') !== apk.apkSha256) {
+    throw new Error('APK 与构建报告不符，已取消导出');
+  }
+  mkdirSync(dir, { recursive: true });
+  let fd;
+  try {
+    fd = openSync(path, 'wx', 0o600);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'EEXIST') throw new Error('同名文件已存在，未覆盖：' + path);
+    throw error;
+  }
+  try {
+    writeFileSync(fd, bytes);
+  } catch (error) {
+    unlinkSync(path);
+    throw error;
+  } finally {
+    closeSync(fd);
+  }
+  return { path };
 }
 
 function runBuild(config: BuildConfig, services: BuildServices, debugBase: boolean): BuildReport {
@@ -210,6 +264,13 @@ function runBuild(config: BuildConfig, services: BuildServices, debugBase: boole
     });
     if (debugBase) step('register-base', () => recordBase(config, workspace, iconRoot, report.apkSha256!, built.baseOptimization!, launch));
     report.passed = true;
+    if (config.outputDir) {
+      try {
+        report.delivery = deliverApk(config, report);
+      } catch (error) {
+        report.delivery = { error: redact(error instanceof Error ? error.message : String(error)) };
+      }
+    }
     saveReport();
     try {
       recordExport(workspace, compiled);
