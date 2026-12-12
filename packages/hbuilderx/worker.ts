@@ -7,8 +7,11 @@ import { preflightAndroidBuild } from '../builder-core/gradle.js';
 import { diagnoseEnvironment } from '../builder-core/doctor.js';
 import { readOptimizationConfig } from '../builder-core/optimization.js';
 import { signingRedactor } from '../builder-core/signing.js';
+import { cleanup, history, locate, reinstall } from '../builder-core/history.js';
+import { onlineDevices } from '../builder-core/base-install.js';
 
-type Request = { action: string; name?: string; project?: string; applicationId?: string; buildType?: string };
+type Request = { action: string; name?: string; project?: string; applicationId?: string; buildType?: string;
+  id?: string; bytes?: number; device?: string };
 type Send = (message: Record<string, unknown>) => void;
 
 export function perform(request: Request, send: Send) {
@@ -29,6 +32,16 @@ export function perform(request: Request, send: Send) {
   }
   if (request.project !== project || request.applicationId !== applicationId || request.buildType !== buildType) {
     throw new Error('配置已变化，请刷新后重新确认包名和构建类型');
+  }
+  if (request.action === 'history') return { entries: history(config) };
+  if (request.id) {
+    const { action, id, device } = request;
+    if (action === 'apk' || action === 'report' || action === 'compileLogs' || action === 'gradleLogs') {
+      return { reveal: locate(config, id, action) };
+    }
+    if (action === 'preview' || action === 'clean') return cleanup(config, id, action === 'clean' ? request.bytes : undefined);
+    if (action === 'devices') return { devices: onlineDevices(config).devices };
+    if (action === 'install' && device) return reinstall(config, id, device);
   }
   if (request.action === 'check') {
     const doctor = diagnoseEnvironment({ hbuilderx, env: { JAVA_HOME: javaHome, ANDROID_HOME: androidSdk } });

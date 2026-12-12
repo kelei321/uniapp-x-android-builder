@@ -1,16 +1,63 @@
 # uniapp-x-android-builder
 
-独立的 uni-app x Android 通用自动化离线打包工具。
+在 Windows 上用 HBuilderX 4.87 和 Android VDOM 离线 SDK，从 uni-app x 源码生成 Debug APK、正式签名的 Release APK 或自定义调试基座。CLI 和 HBuilderX 面板共用项目配置，可以查找历史产物、对比版本和定位失败日志。
 
-## 项目目标
+## 快速开始：生成第一个 Debug APK
 
-- 支持 HBuilderX 4.87。
-- 支持 Android VDOM 离线打包。
-- 支持 UTS 插件自动集成。
-- 支持正式 Release APK 和自定义调试基座。
-- 支持多项目构建隔离。
-- 支持正式签名及 APK 校验。
-- 支持 CLI、HBuilderX 扩展及 GitHub Actions。
+准备 Node.js 22.12+（22.x）、npm 10.x、HBuilderX 4.87、JDK 17+ 和 Android SDK（含 android-34 和 Build Tools）。还需要 **DCloud Android VDOM 4.87 build 14196 离线 SDK ZIP**，它与 Android SDK 是两套不同的文件。Gradle 8.14.3 和项目所需的 Maven 依赖须已缓存在本机，离线构建不会下载缺项。
+
+**1. 构建工具并登记离线 SDK。** 在仓库根目录运行 PowerShell，按实际安装位置替换示例路径。已经登记过 4.87 时跳过 `sdk import`。
+
+```powershell
+npm ci
+npm run build
+node dist/cli/index.js sdk import --file 'D:\SDK\android-vdom-4.87.zip'
+node dist/cli/index.js sdk verify --version 4.87
+```
+
+**2. 新建本地配置** `D:\local-config\shop.jsonc`。把 `applicationId` 改为应用的 Android 包名。工作区父目录须已存在，工作区与源码、SDK 和工具目录要分开。
+
+```json
+{
+  "project": "D:/Project/shop",
+  "hbuilderx": "D:/HBuilderX",
+  "sdkVersion": "4.87",
+  "androidSdk": "D:/Android/Sdk",
+  "javaHome": "D:/Java/jdk-17",
+  "workspace": "D:/builder-workspaces/shop",
+  "applicationId": "example.shop",
+  "buildType": "debug"
+}
+```
+
+**3. 登记配置、打包、查看产物。** 每个配置只需登记一次。打包时不要在同一个 HBuilderX 实例中启动其他编译。
+
+```powershell
+node dist/cli/index.js profile add shop --config 'D:\local-config\shop.jsonc'
+node dist/cli/index.js build --profile shop
+node dist/cli/index.js history list --profile shop
+```
+
+构建成功后，打开输出 JSON 中的 `apkPath`。如果失败，先查看 `reports/build-report.json` 的 `failedStage` 和 `failure`；尚未创建会话时直接查看终端错误。
+
+| 接下来要做什么 | 使用说明 |
+| --- | --- |
+| 配置证书、生成正式包 | [Release 签名](#在本地终端提供签名材料) · [完整配置示例](#p9-从项目源码一键构建) |
+| 调整 CPU 架构、R8 和依赖 | [体积优化](#p6-体积优化与依赖收敛实验性) |
+| 在手机上调试 UTS 插件 | [自定义调试基座](#p10-自定义调试基座android-vdom-487) |
+| 切换项目、使用图形界面 | [多项目配置](#p11-多项目配置管理) · [安装打包面板](#p12-hbuilderx-487-打包面板windows) |
+| 查找旧包、重新安装、释放空间 | [构建历史与产物管理](#p17-构建历史与产物管理) |
+
+## 版本与功能范围
+
+本分支在 P12 打包面板基础上增加 P17 构建历史。P13～P16 分别在独立分支开发，**当前版本不包含以下四项扩展**。切换分支后需重新运行 `npm run build`；本地构建不会自动更新已安装的 HBuilderX 插件。
+
+| 独立分支 | 功能 |
+| --- | --- |
+| `codex/p13-device-manager` | 查看 ADB 设备状态，选择设备安装本次应用或已登记基座 |
+| `codex/p14-manifest-modules` | 根据源码及导出清单匹配原生模块，补齐所需 SDK 库和 Maven 声明 |
+| `codex/p15-profile-editor` | 在「Android 配置管理」视图编辑项目、证书路径、别名、ABI 和 R8 |
+| `codex/p16-incremental-builds` | 复用经校验的 Android 导出和本地 Gradle 任务缓存 |
 
 ## 开发原则
 
@@ -21,9 +68,7 @@
 
 ## P0 工程基线
 
-P0 建立 CLI、帮助、版本查询和 CI 基线。当前 Android 构建与验证能力见下方 P4～P7。
-
-要求 Node.js 22.x（至少 22.12）及 npm 10.x。
+以下命令用于开发和提交前检查。GitHub Actions 在 Ubuntu 上运行这些检查；实际 Android 打包使用本机的 Windows 工具链。
 
 ```bash
 npm ci
@@ -34,8 +79,6 @@ npm run build
 node dist/cli/index.js --help
 node dist/cli/index.js --version
 ```
-
-CI 在 PR 中执行相同的检查。Android SDK、签名文件及业务项目不得提交到本仓库。
 
 ## P1 项目与环境检查
 
@@ -71,7 +114,7 @@ Windows HBuilderX 4.87.2025121004（VDOM）初始适配：
 node dist/cli/index.js compile --project "D:\Project\your-app" --hbuilderx "D:\HBuilderX" --workspace "D:\Project\builder-workspaces"
 ```
 
-使用绝对路径，工作区父目录必须已存在；仅执行用户指定的可信 HBuilderX 安装。创建唯一命名的独立副本，排除 .git、unpackage 和常见签名文件；在成功和失败时比较原项目文件哈希（含原 unpackage，排除 .git 元数据）。工作区根目录不得为符号链接或位于项目/安装目录内。导入副本后调用 AppResource publish，保留原始字节及 UTF-8 解码日志、JSON 报告和 SHA256 清单。严格检查 CLI 退出码、Android 成功/失败标志、应用身份、Android 阶段编译器版本、非空 Kotlin/UTS 原生产物及已导出插件声明的本地库/Manifest；未导出的已安装插件不推断为实际依赖；该命令可能同时导出 iOS，Android 验收不代表 iOS 成功。超时终止 CLI 不保证 GUI 后台任务同步取消；失败工作区保留用于诊断。不要并行操作同一个 HBuilderX 实例。工作区含私有源码和日志，需由当前用户独占管理，不得提交。仅验证产物，不执行 Gradle 或集成 UTS。PowerShell 实机基线已验证，TypeScript CLI 仍需 Windows 实机验收；macOS/Linux 暂不支持。
+使用绝对路径，工作区父目录必须已存在；仅执行用户指定的可信 HBuilderX 安装。创建唯一命名的独立副本，排除 .git、unpackage 和常见签名文件；在成功和失败时比较原项目文件哈希（含原 unpackage，排除 .git 元数据）。工作区根目录不得为符号链接或位于项目/安装目录内。导入副本后调用 AppResource publish，保留原始字节及 UTF-8 解码日志、JSON 报告和 SHA256 清单。严格检查 CLI 退出码、Android 成功/失败标志、应用身份、Android 阶段编译器版本、非空 Kotlin/UTS 原生产物及已导出插件声明的本地库/Manifest；未导出的已安装插件不推断为实际依赖；该命令可能同时导出 iOS，Android 验收不代表 iOS 成功。超时终止 CLI 不保证 GUI 后台任务同步取消；失败工作区保留用于诊断。不要并行操作同一个 HBuilderX 实例。工作区含私有源码和日志，需由当前用户独占管理，不得提交。仅验证产物，不执行 Gradle 或集成 UTS。目前仅支持 Windows。
 
 
 ## P4 Android Gradle 离线构建适配
@@ -84,11 +127,10 @@ node dist/cli/index.js gradle build --sdk-version 4.87 --android-sdk "C:\Android
 
 - 仅接受 P2 已注册且 verify 通过的 4.87 build 14196 SDK；工具链固定为 Gradle 8.14.3、AGP 8.12.0、Kotlin 2.2.0。
 - 构建前检查 JDK 17+、SDK 平台 android-34、build-tools 的 aapt2/apksigner，以及 Gradle 8.14.3 wrapper distribution 和 Maven dependency cache。
-- 不执行 Gradle Wrapper 下载；从本机 Gradle wrapper distribution cache 直接运行 Gradle，并始终传入 \`--offline\`。未缓存的 Maven 依赖会失败并保留日志，不会自动联网下载。
-- 将已验证 SDK 复制到唯一隔离工作区，写入工作区专属 \`local.properties\`，不修改 P2 注册 SDK。只执行 \`:app:assembleDebug\`，并检查 BUILD SUCCESSFUL 与 APK 文件，报告 APK SHA256。
+- 不执行 Gradle Wrapper 下载；从本机 Gradle wrapper distribution cache 直接运行 Gradle，并始终传入 `--offline`。未缓存的 Maven 依赖会失败并保留日志，不会自动联网下载。
+- 将已验证 SDK 复制到唯一隔离工作区，写入工作区专属 `local.properties`，不修改 P2 注册 SDK。示例命令默认执行 `:app:assembleDebug`，并检查 BUILD SUCCESSFUL 与 APK 文件，报告 APK SHA256。
 - 工作区和报告可能包含 SDK 文件及构建日志，需由当前用户独占管理，不得提交到仓库。SDK、JDK、Android SDK、Gradle 缓存和工作区必须分离。报告记录本地 SDK 注册归档 SHA256；注册校验只证明与本地登记清单一致，不证明官方来源或签名。Gradle 会执行 SDK 工程的构建脚本及本地插件代码，只构建可信来源的 SDK。
-- **P4 当前只构建 4.87 SDK 自带 native 示例工程，不会把 P3 AppResource 装配为业务 APK，也不集成业务 UTS 插件。** AppResource/UTS 插件到 Gradle 模块的映射属于后续 P5；Release 签名与 APK 深度校验属于后续阶段。
-- CI 使用合成目录与注入的进程执行器验证编排、缓存门禁、离线参数和 APK 报告，不下载/提交 SDK 二进制，也不声称 CI 已完成真实 Android 构建。Windows 实机 Gradle 离线构建仍需使用用户本地 SDK 与缓存验收。
+- 上面的命令只构建 SDK 示例工程。要打包自己的项目，使用 P9 的 `build`；已有 Android 导出目录时，可按 P5 传入三个业务参数。
 
 
 ## P5 业务 APK 离线构建（实验性）
@@ -103,7 +145,7 @@ node dist/cli/index.js gradle build --sdk-version 4.87 --android-sdk "C:\Android
 - 清理 SDK 的 14 项示例推送/认证 metadata（值为 111）；业务未声明对应模块时，使用 application 级别、按名称匹配的 tools:node="remove" 阻止 uni-push AAR 的 PUSH_APPID 与 uni-verify AAR 的 GETUI_APPID、GY_APP_ID 重新参与 Manifest 合并。已配置的非示例值和其他 SDK 配置保留，不填虚假或空占位符。启用 uni-push / uni-verify 时必须已有明确有效的对应 android:value，缺少则拒绝装配；本阶段不新增推送凭据映射或服务商配置支持。
 - P5 对本地 SDK AAR 和业务 UTS Manifest 中可解析的 Provider authority 做装配前检查。仅在确认核心与广告 Provider 冲突且未声明广告模块时，添加精确的广告 Provider remove 规则，保留核心 Provider。其他冲突拒绝构建。dependencySelection 记录保留库、排除库及其 SHA256、Maven 决策和移除的 Provider；推送 AAR、个验共享库及未确认 Maven 依赖继续保留，最终合并 Manifest 仍需验收。
 - P5 当前保留广告 AAR 及对应 Maven 声明，不主动裁剪。SDK 清单匹配、插件同名和源码关键词检查不足以证明不存在原生或反射依赖；报告记录保留项、清单指纹及裁剪暂缓原因。恢复裁剪前，需要验证实际业务和插件输入的依赖闭包，并完成裁剪后的真实构建与运行验收。uni-cloud-client、uni-push 和个验共享库继续保留。
-- 本轮已完成 Windows 真实 4.87 业务离线构建，Logo 弹窗、登录和扫码已通过真机复验。应用内更新安装按用户要求暂缓，仍未验证；报告保留 businessVerified=false。
+- Windows 4.87 项目实测已覆盖 Logo 弹窗、登录和扫码，尚未验证应用内更新。
 - 仅用于可信的本地业务产物和 SDK。不要提交私有源码、图标、日志、签名或 APK。
 
 ## P6 体积优化与依赖收敛（实验性）
@@ -139,6 +181,8 @@ node dist/cli/index.js gradle build --sdk-version 4.87 --android-sdk "C:\Android
 在现有 `gradle build` 命令中增加 `--build-type release`。不指定时仍构建 Debug；业务参数组合、P6 优化配置和离线缓存要求保持原用法。SDK 示例和业务 APK 均支持 Release。
 
 ### 在本地终端提供签名材料
+
+如果使用 P9 的 JSONC 配置，请将下方 `try` 中从 `node` 开始的整条多行命令替换为 `node dist/cli/index.js build --config 'D:\local-config\warehouse.jsonc'`。配置已包含 `signing` 时，可省略前两行密钥库路径和别名设置。
 
 使用已有的正式 keystore，放在 SDK、业务输入和构建工作区之外。工具只读取它，不复制或生成签名材料。不要把密码发到聊天、写进 CLI 参数、Gradle 文件或仓库。
 
@@ -181,7 +225,9 @@ Release 在隔离 SDK 副本运行 `:app:assembleRelease --offline`，默认开�
 
 `gradle-build-report.json` 区分 `buildType`、`buildKind`、构建成功及 `validationPassed`，记录版本、最终 `apkPath`（同时保留原 `apk` 字段）、字节数、SHA256、证书指纹、各项验证、ABI/SO/DEX、R8 配置及执行证据。Release 另保存 `apk-validation-report.json` 和工具诊断日志。Debug 默认维持既有构建检查，深度验证项保留为未验证，不能当作正式交付。
 
-正式签名环境缺失时，只能完成自动化测试和不需要私钥的本地验证；不能宣称已产出正式签名 Release。构建和 APK 检查也不代表真机业务通过。P8 再执行真机安装、覆盖升级、应用内更新和完整业务验收。
+## P8 真机验收
+
+APK 校验通过后，在测试设备上检查冷启动、登录、扫码及项目实际使用的 UTS 功能。验证覆盖升级时，先安装旧版，再用相同包名、相同签名的新版覆盖安装，检查本地数据是否保留。应用内更新需要单独测试。
 
 ## P9 从项目源码一键构建
 
@@ -225,7 +271,7 @@ Release 密码仍通过 P7 的本地安全输入方式设置 `UXBUILDER_ANDROID_
 
 `reports/build-report.json` 记录阶段结果、失败阶段、诊断报告位置和交付产物路径。配置格式或工作区安全检查失败时，CLI 直接报错；会话创建后的失败保留本次报告和底层日志，不复用旧输出、不回退到 Debug。预检只证明缓存目录和工具文件存在；实际插件所需的完整 Maven 依赖仍由编译后的 `--offline` Gradle 检查，缺项见 Gradle 日志，不自动下载。JDK/Gradle/HBuilderX 版本仍由原执行器的实际命令验证。
 
-APK 收集只是原字节复制，不重新签名。`mapping.txt` 需与对应 APK 一起保管，用于混淆后崩溃定位；日志、报告、mapping 和 APK 均保留在本地，不上传仓库或 CI。Debug 报告不宣称 APK 深度验证通过，新构建也不继承 P8 旧包的业务验收结果。应用内更新继续按用户要求跳过。
+APK 收集只是原字节复制，不重新签名。`mapping.txt` 需与对应 APK 一起保管，用于混淆后崩溃定位；日志、报告、mapping 和 APK 均保留在本地，不上传仓库或 CI。普通 Debug 包默认不做深度校验。每个新版本都需按 P8 重新验收。
 
 ## P10 自定义调试基座（Android VDOM 4.87）
 
@@ -266,7 +312,7 @@ node dist/cli/index.js base install --current --device emulator-5554
 node dist/cli/index.js build --profile shop
 ```
 
-`build`、`base build`、`base install` 每次都要明确选择一种配置来源：
+`build`、`base build`、`base install` 和 `history` 子命令每次都要明确选择一种配置来源：
 
 - `--current` 使用最近一次 `profile use` 选中的配置。当前选择在使用同一登记目录的终端间共享。
 - `--profile shop` 仅本次使用 shop，不改变当前选择。脚本建议固定名称或文件路径。
@@ -284,3 +330,19 @@ node dist/cli/index.js build --profile shop
 4. 选择「自定义调试基座」或配置对应的 Debug / Release 应用，再点击构建。切换面板配置不改变 CLI 当前选择。构建期间不要同时对同一 HBuilderX 执行其他编译。面板显示实际构建阶段、用时和产物大小；可打开日志目录或定位报告和 APK。
 
 点击「正式打包」时，插件优先使用 HBuilderX 已继承的 P7 签名密码。缺少哪一项，HBuilderX 就用密码框询问哪一项：先是密钥库密码（Store Password），再是密钥密码（Key Password）。两者相同时，在两个框里输入相同的密码。取消或留空会停止本次打包。输入的密码只传给本次正式构建进程，不发给面板，也不写入配置。命令行打包仍需按 P7 设置环境变量。基座安装和真机调试沿用 P10 流程。
+
+## P17 构建历史与产物管理
+
+在「Android 本地打包」选择配置，点击「查看历史」。按报告修改时间从新到旧列出当前工作区同包名的应用和基座，包括失败记录。选择对比基准可查看版本、大小和阶段总耗时。点击「定位 APK」「构建报告」或对应阶段的日志按钮，在资源管理器中定位文件。没有最终报告的会话不显示。
+
+命令行沿用 P11 的配置来源。先列出历史，再把示例编号替换为返回的 `id`：
+
+```powershell
+node dist/cli/index.js history list --profile shop
+node dist/cli/index.js history compare p9-ABC123 p9-DEF456 --profile shop
+node dist/cli/index.js history preview p9-ABC123 --profile shop
+```
+
+- `compare` 的差值为后一条减去前一条，单位是字节和毫秒。列表中的 `report`、`compileLogs`、`gradleLogs` 和 `apkPath` 指向已有文件或目录。
+- 确认预览范围后执行 `history clean <id> <bytes> --profile shop`，将 `bytes` 替换为预览返回的整数。只删除该会话内的 Gradle 临时 SDK 副本，保留编译导出、交付 APK、mapping、报告和日志。大小变化时需重新预览。
+- `history install <id> --profile shop --device <serial>` 校验 APK 身份、签名和报告摘要后，向已授权设备执行覆盖安装。只有一台在线设备时可省略 `--device`。基座仅允许安装当前登记且原生输入仍匹配的版本。Android 可能拒绝降级或签名不匹配的包，不会自动卸载应用。

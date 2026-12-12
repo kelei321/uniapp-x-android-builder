@@ -84,9 +84,7 @@ export function buildBase(configFile: string, services: BuildServices = {}) {
   return runBuild({ ...config, buildType: 'debug', signing: undefined }, services, true);
 }
 
-function runBuild(config: BuildConfig, services: BuildServices, debugBase: boolean): BuildReport {
-  const registry = new SdkRegistry();
-  const redact = signingRedactor();
+export function checkedWorkspace(config: BuildConfig, registry = new SdkRegistry()) {
   // Check the destination before creating anything, including aliases through existing parents.
   const root = join(realpathSync(dirname(config.workspace)), basename(config.workspace));
   if (existsSync(root) && (!lstatSync(root).isDirectory() || lstatSync(root).isSymbolicLink())) throw new Error('Unsafe build workspace');
@@ -96,6 +94,13 @@ function runBuild(config: BuildConfig, services: BuildServices, debugBase: boole
     const actual = existsSync(path) ? realpathSync(path) : resolve(path);
     if (within(actual, root) || within(root, actual)) throw new Error('Build workspace must be separate from project, SDK and toolchain');
   }
+  return root;
+}
+
+function runBuild(config: BuildConfig, services: BuildServices, debugBase: boolean): BuildReport {
+  const registry = new SdkRegistry();
+  const redact = signingRedactor();
+  const root = checkedWorkspace(config, registry);
   mkdirSync(root, { recursive: true });
   const workspace = mkdtempSync(join(root, debugBase ? 'p10-' : 'p9-'));
   const reports = join(workspace, 'reports'), artifacts = join(workspace, 'artifacts');

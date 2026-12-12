@@ -47,12 +47,13 @@ function activate(context: { subscriptions: unknown[] }) {
         target === workspace ? [target] : ['/select,', target], { windowsHide: true, env: cleanEnv });
       return;
     }
-    if (!['list', 'describe', 'check', 'build', 'base'].includes(action)) return;
+    const history = ['history', 'apk', 'report', 'compileLogs', 'gradleLogs', 'preview', 'clean', 'devices', 'install'].includes(action);
+    if (!history && !['list', 'describe', 'check', 'build', 'base'].includes(action)) return;
     if (busy) {
       view.postMessage({ error: '打包任务仍在运行，请稍后刷新' });
       return;
     }
-    if (action !== 'check') workspace = apk = report = undefined;
+    if (!history && action !== 'check') workspace = apk = report = undefined;
     busy = true;
     let env = cleanEnv;
     if (action === 'build' && message.buildType === 'release') {
@@ -81,7 +82,12 @@ function activate(context: { subscriptions: unknown[] }) {
       busy = false;
       view.postMessage(response);
     }
-    worker.on('message', (data: { workspace?: string; result?: { apk?: string; report?: string }; error?: string }) => {
+    worker.on('message', (data: { workspace?: string; result?: { apk?: string; report?: string; reveal?: string }; error?: string }) => {
+      if (data.result?.reveal) {
+        const file = data.result.reveal;
+        child.execFile(path.join(process.env.SystemRoot!, 'explorer.exe'),
+          action.endsWith('Logs') ? [file] : ['/select,', file], { windowsHide: true, env: cleanEnv });
+      }
       if (data.workspace) workspace = data.workspace;
       if (data.result?.apk) {
         apk = data.result.apk;

@@ -1,4 +1,5 @@
 import { ProfileRegistry } from '../builder-core/profiles.js';
+import { cleanup, compare, history, reinstall } from '../builder-core/history.js';
 import { compileProject } from '../builder-core/compiler.js';
 import { buildAndroidOffline } from '../builder-core/gradle.js';
 import { SdkRegistry } from '../builder-core/sdk/registry.js';
@@ -19,6 +20,11 @@ Builds (choose one source: --config <path> | --profile <name> | --current):
   build <source>                            Build a fresh APK from source
   base build <source>                       Build a custom Android debug base
   base install <source> [--device <serial>] Install the verified base
+  history list <source>                     List completed sessions, newest first
+  history compare <from> <to> <source>      Compare two sessions
+  history install <id> <source> [--device <serial>]
+  history preview <id> <source>             Measure disposable Gradle files
+  history clean <id> <bytes> <source>       Remove the previewed Gradle copy
 
 Local profiles:
   profile add <name> --config <path>         Register a JSONC file by name
@@ -65,10 +71,15 @@ export function runCli(args: readonly string[], version: string): CliResult {
       else throw new Error('Usage: profile add <name> --config <path> | profile list | profile use <name> | profile remove <name>');
       return { exitCode: 0, stdout: JSON.stringify(result, null, 2) + '\n', stderr: '' };
     }
-    if (args[0] === 'base' || (args[0] === 'build' && args.length > 1)) {
+    if (args[0] === 'history' || args[0] === 'base' || (args[0] === 'build' && args.length > 1)) {
       const base = args[0] === 'base';
-      const install = base && args[1] === 'install';
-      const source = args.slice(base ? 2 : 1);
+      const action = args[0] === 'history' ? args[1] : undefined;
+      if (args[0] === 'history' && (!action || !['list', 'compare', 'install', 'preview', 'clean'].includes(action))) {
+        throw new Error('Usage: history list | compare | install | preview | clean');
+      }
+      const install = (base || !!action) && args[1] === 'install';
+      const offset = action === 'list' ? 2 : action === 'compare' || action === 'clean' ? 4 : 3;
+      const source = args.slice(action ? offset : base ? 2 : 1);
       let device;
       if (install && source.at(-2) === '--device') {
         device = source.pop();
@@ -79,9 +90,19 @@ export function runCli(args: readonly string[], version: string): CliResult {
       const current = flag === '--current' && source.length === 1;
       const explicit = (flag === '--config' || flag === '--profile') && source.length === 2 && value?.trim() && !value.startsWith('--');
       if ((base && !install && args[1] !== 'build') || (!current && !explicit)) {
-        throw new Error('Usage: build | base build | base install with --config <path>, --profile <name> or --current');
+        throw new Error('Usage: build | base build | base install | history with --config <path>, --profile <name> or --current');
       }
       const path = flag === '--config' ? value! : new ProfileRegistry().config(value);
+      if (action) {
+        const config = readBuildConfig(path);
+        const id = args[2]!;
+        let result;
+        if (action === 'list') result = history(config);
+        else if (action === 'compare') result = compare(config, id, args[3]!);
+        else if (action === 'install') result = reinstall(config, id, device);
+        else result = cleanup(config, id, action === 'clean' ? Number(args[3]) : undefined);
+        return { exitCode: 0, stdout: JSON.stringify(result, null, 2) + '\n', stderr: '' };
+      }
       const result = install ? installBase(readBuildConfig(path), device) : base ? buildBase(path) : buildProject(path);
       return { exitCode: 0, stdout: JSON.stringify(result, null, 2) + '\n', stderr: '' };
     }

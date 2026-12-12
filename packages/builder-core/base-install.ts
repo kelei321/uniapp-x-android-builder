@@ -26,13 +26,17 @@ export function recordBase(config: BuildConfig, workspace: string, copy: string,
   renameSync(path, receipt(config));
 }
 
-function adb(executable: string, args: string[]) {
+export function adb(executable: string, args: string[]) {
   return execFileSync(executable, args, { encoding: 'utf8', windowsHide: true, timeout: 120_000, env: withoutSigningEnvironment(process.env) });
 }
 
-export function installBase(config: BuildConfig, serial?: string, run = adb, validate = validateApk) {
+export function installBase(config: BuildConfig, serial?: string, run = adb, validate = validateApk,
+  selected?: { id: string; checksum: string }) {
   const source = inspectProject(config.project);
   const record = readObject(receipt(config));
+  if (selected && (record.session !== selected.id || record.apkSha256 !== selected.checksum)) {
+    throw new Error('只能安装当前登记的调试基座');
+  }
   const optimization = debugOptimization(config.optimizationConfig ? readOptimizationConfig(config.optimizationConfig) : undefined);
   if (typeof record.session !== 'string' || !/^p10-[\w-]{6}$/.test(record.session) ||
       JSON.stringify(record.inputs) !== JSON.stringify(inputs(config, source.root, optimization))) {
@@ -43,9 +47,18 @@ export function installBase(config: BuildConfig, serial?: string, run = adb, val
   const result = validate({ apkPath, androidSdk: config.androidSdk, javaHome: config.javaHome,
     expected: { applicationId: config.applicationId, versionCode: source.versionCode, versionName: source.versionName, buildType: 'debug', debugBase: true } });
   if (!result.validationPassed || result.apkSha256 !== record.apkSha256) throw new Error('Invalid or replaced custom base; run base build again');
+  return installOnDevice(config, apkPath, serial, run);
+}
+
+export function onlineDevices(config: BuildConfig, run = adb) {
   const executable = join(config.androidSdk, 'platform-tools', process.platform === 'win32' ? 'adb.exe' : 'adb');
   if (!lstatSync(executable).isFile()) throw new Error('Expected Android SDK platform-tools adb');
   const devices = [...run(executable, ['devices']).matchAll(/^(\S+)\s+device[ \t]*\r?$/gm)].map(match => match[1]!);
+  return { executable, devices };
+}
+
+export function installOnDevice(config: BuildConfig, apkPath: string, serial?: string, run = adb) {
+  const { executable, devices } = onlineDevices(config, run);
   const device = serial ?? (devices.length === 1 ? devices[0] : undefined);
   if (!device || !devices.includes(device)) throw new Error('Select one connected, authorized ADB device with --device <serial>');
   const output = run(executable, ['-s', device, 'install', '-r', apkPath]);
