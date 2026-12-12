@@ -5,6 +5,7 @@ import { SdkRegistry } from './sdk/registry.js';
 import { asObject } from './jsonc.js';
 import { parseOptimizationConfig, readOptimizationConfig } from './optimization.js';
 import { inspectProject } from './project.js';
+import { previewLaunch } from './launch.js';
 import { validateSigningIdentity } from './signing.js';
 
 // Include the shared optimization file in the edit/build conflict check.
@@ -43,6 +44,7 @@ export function writeProfile(root: string, draft: unknown, previous?: string) {
     if (typeof signing.keystore !== 'string' || !isAbsolute(signing.keystore)) throw new Error('请选择证书文件。');
   }
   const config = parseBuildConfig(raw, root);
+  if (raw.launch !== undefined) previewLaunch(config.project, raw.launch);
   if (config.signing) validateSigningIdentity(config.signing.keystore, config.signing.keyAlias);
   if (inspectProject(config.project).renderer === 'vapor') throw new Error('仅支持 4.87 VDOM 项目。');
   for (const directory of [config.androidSdk, config.javaHome, config.hbuilderx, dirname(config.workspace), config.gradleUserHome]) {

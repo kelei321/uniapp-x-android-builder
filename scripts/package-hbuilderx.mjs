@@ -21,6 +21,9 @@ function bundle(folder, source, prefix) {
   copyFileSync(join('dist/hbuilderx', prefix + 'host.cjs'), join(plugin, 'extension.js'));
   copyFileSync(join('dist/hbuilderx', prefix + 'worker.js'), join(runtime, 'hbuilderx/worker.js'));
   copyCore(runtime);
+  const png = 'node_modules/pngjs';
+  cpSync(join(png, 'lib'), join(runtime, png, 'lib'), { recursive: true });
+  for (const name of ['package.json', 'LICENSE']) copyFileSync(join(png, name), join(runtime, png, name));
   if (folder === 'uxbuilder-android') {
     const parser = 'node_modules/jsonc-parser';
     const dest = join(runtime, parser);

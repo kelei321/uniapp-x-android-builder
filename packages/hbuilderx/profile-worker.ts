@@ -1,12 +1,14 @@
 import { basename, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { ProfileRegistry } from '../builder-core/profiles.js';
+import { previewLaunch } from '../builder-core/launch.js';
 import { checkRevision, editProfile } from '../builder-core/profile-editor.js';
 
-type Request = { action: string; name?: string; revision?: string; draft?: unknown };
+type Request = { action: string; name?: string; revision?: string; draft?: unknown; project?: string };
 
-export function manage({ action, name, revision, draft }: Request) {
+export function manage({ action, name, revision, draft, project }: Request) {
   const registry = new ProfileRegistry();
+  if (action === 'launch' && project) return previewLaunch(project, draft);
   if (action === 'list') {
     const { current, profiles } = registry.list();
     return { current, profiles: profiles.map(profile => {

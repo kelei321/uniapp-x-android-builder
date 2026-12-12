@@ -3,6 +3,7 @@ import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { debugOptimization, debugServer } from './debug-base.js';
 import { recordBase } from './base-install.js';
+import { loadLaunch, parseLaunch, type Launch, type LaunchImages } from './launch.js';
 import { sourceModules } from './native-modules.js';
 import { compileProject, recordExport } from './compiler.js';
 import { buildAndroidOffline, preflightAndroidBuild } from './gradle.js';
@@ -14,6 +15,7 @@ import { SdkRegistry } from './sdk/registry.js';
 import { readSigningEnvironment, signingRedactor } from './signing.js';
 
 export type BuildConfig = {
+  launch?: Launch;
   project: string; hbuilderx: string; androidSdk: string; javaHome: string; workspace: string;
   sdkVersion: string; applicationId: string; buildType: 'debug' | 'release';
   gradleUserHome?: string; optimizationConfig?: string; signing?: { keystore: string; keyAlias: string };
@@ -31,7 +33,7 @@ export function readBuildConfig(file: string): BuildConfig {
 }
 
 export function parseBuildConfig(raw: Record<string, unknown>, directory: string): BuildConfig {
-  const fields = ['project', 'hbuilderx', 'androidSdk', 'javaHome', 'workspace', 'sdkVersion', 'applicationId', 'buildType', 'gradleUserHome', 'optimizationConfig', 'signing'];
+  const fields = ['project', 'hbuilderx', 'androidSdk', 'javaHome', 'workspace', 'sdkVersion', 'applicationId', 'buildType', 'gradleUserHome', 'optimizationConfig', 'signing', 'launch'];
   for (const key of Object.keys(raw)) if (!fields.includes(key)) throw new Error('Unsupported build config field: ' + key);
   function string(value: unknown, label: string): string {
     if (typeof value !== 'string' || !value.trim() || /[\x00-\x1f]/.test(value)) throw new Error('Invalid build config ' + label);
@@ -56,6 +58,7 @@ export function parseBuildConfig(raw: Record<string, unknown>, directory: string
     ...(raw.gradleUserHome !== undefined ? { gradleUserHome: localPath(raw.gradleUserHome, 'gradleUserHome') } : {}),
     ...(raw.optimizationConfig !== undefined ? { optimizationConfig: localPath(raw.optimizationConfig, 'optimizationConfig') } : {}),
     ...(signing ? { signing } : {}),
+    ...(raw.launch !== undefined ? { launch: parseLaunch(raw.launch, directory) } : {}),
   };
 }
 
@@ -122,6 +125,7 @@ function runBuild(config: BuildConfig, services: BuildServices, debugBase: boole
     writeFileSync(reportPath, json);
   }
   let stage = 'preflight';
+  let launch: LaunchImages | undefined;
   function step<T>(name: string, action: () => T): T {
     stage = name;
     services.onStage?.(name, workspace);
@@ -145,6 +149,7 @@ function runBuild(config: BuildConfig, services: BuildServices, debugBase: boole
   try {
     step('preflight', () => {
       inspectProject(config.project);
+      if (config.launch) launch = loadLaunch(config.launch);
       for (const name of ['cli.exe', 'HBuilderX.exe', 'plugins']) {
         const stat = lstatSync(join(config.hbuilderx, name));
         if (stat.isSymbolicLink() || (name === 'plugins' ? !stat.isDirectory() : !stat.isFile() || !stat.size)) throw new Error('Invalid HBuilderX installation');
@@ -183,7 +188,7 @@ function runBuild(config: BuildConfig, services: BuildServices, debugBase: boole
     const built = step('gradle', () => (services.build ?? buildAndroidOffline)({
       debugBase, rebuild: services.rebuild, sdkVersion: config.sdkVersion, androidSdk: config.androidSdk, javaHome: config.javaHome, workspace: gradleRoot,
       gradleUserHome: config.gradleUserHome, buildType: config.buildType, optimizationConfig: config.optimizationConfig, signing: config.signing,
-      business: { output: compiled.output, applicationId: config.applicationId, iconRoot,
+      business: { output: compiled.output, applicationId: config.applicationId, iconRoot, launch,
         sourceModules: sourceModules(iconRoot, compiled.artifacts.appId) },
     }, registry));
     report.gradleReport = join(built.workspace, 'reports/gradle-build-report.json');
@@ -203,7 +208,7 @@ function runBuild(config: BuildConfig, services: BuildServices, debugBase: boole
       if (debugBase || config.buildType === 'release') report.apkValidationReport = collect(join(built.workspace, 'reports/apk-validation-report.json'), 'apk-validation-report.json');
       if (config.buildType === 'release' && built.r8Enabled) report.mappingPath = collect(join(built.project, 'app/build/outputs/mapping/release/mapping.txt'), 'mapping.txt');
     });
-    if (debugBase) step('register-base', () => recordBase(config, workspace, iconRoot, report.apkSha256!, built.baseOptimization!));
+    if (debugBase) step('register-base', () => recordBase(config, workspace, iconRoot, report.apkSha256!, built.baseOptimization!, launch));
     report.passed = true;
     saveReport();
     try {

@@ -4,6 +4,8 @@ import { dirname, join } from 'node:path';
 import { crc32, deflateSync } from 'node:zlib';
 import { afterEach, describe, expect, it } from 'vitest';
 import { configureIcons } from '../packages/builder-core/icons.js';
+import { configureSplash, loadLaunch, parseLaunch, renderSquare } from '../packages/builder-core/launch.js';
+import { PNG } from 'pngjs';
 
 const roots: string[] = [];
 const manifest = '<manifest><application android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher_round"/></manifest>';
@@ -44,6 +46,42 @@ function fixture(iconSizes: Record<string, number> = sizes) {
 afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }); });
 
 describe('4.87 launcher icon assembly', () => {
+  it('generates all densities, keeps transparent padding and only styles the entry activity', () => {
+    const f = fixture();
+    const theme = 'android:theme="@style/Theme.Uniappxnativepackage"';
+    writeFileSync(f.manifestPath, manifest.replace('/>', ' ' + theme + '><activity android:name=".MainActivity" ' + theme + '/></application>'));
+    const image = new PNG({ width: 256, height: 256 });
+    image.data.fill(255);
+    writeFileSync(join(f.source, 'icon.png'), PNG.sync.write(image));
+    const assets = loadLaunch(parseLaunch({ icon: 'icon.png', splash: { background: '#00AC60' } }, f.source));
+    const result = configureIcons(f.project, f.source, {}, size => renderSquare(assets.icon!, size));
+    for (const { density, target } of result) {
+      const actual = PNG.sync.read(readFileSync(join(f.project, target)));
+      expect([actual.width, actual.height]).toEqual([sizes[density], sizes[density]]);
+    }
+    configureSplash(f.project, assets);
+    const res = join(f.project, 'app/src/main/res');
+    const xml = readFileSync(f.manifestPath, 'utf8');
+    expect(xml).toContain(theme);
+    expect(xml).toContain('android:name=".MainActivity" android:theme="@style/UxLaunch"');
+    expect(readFileSync(join(res, 'values/uxbuilder_launch.xml'), 'utf8')).toContain('#00AC60');
+    expect(readFileSync(join(res, 'values-v31/uxbuilder_launch.xml'), 'utf8')).toContain('android:windowSplashScreenAnimatedIcon');
+    const system = PNG.sync.read(readFileSync(join(res, 'drawable-xxxhdpi-v31/uxbuilder_system_logo.png')));
+    expect(system.data[3]).toBe(0);
+    expect(system.data[(576 * 1152 + 576) * 4 + 3]).toBe(255);
+  });
+
+  it('rejects undersized, rectangular or invalid overrides before assembly', () => {
+    const f = fixture();
+    expect(() => loadLaunch({ icon: join(f.source, 'package/hdpi.png') })).toThrow(/192/);
+    const path = join(f.source, 'wide.png');
+    writeFileSync(path, png(256, 192));
+    expect(() => loadLaunch({ splash: { logo: path, background: '#FFFFFF' } })).toThrow(/正方形/);
+    expect(() => parseLaunch({ splash: { background: '#fff<bad>' } })).toThrow(/RRGGBB/);
+    expect(() => parseLaunch({ icon: 'bad.jpg' }, f.source)).toThrow(/PNG/);
+    expect(() => configureSplash(f.project, loadLaunch({ splash: { background: '#FFFFFF' } }))).toThrow(/主题/);
+  });
+
   it('copies all declared icons under a new resource name and updates both references', () => {
     const f = fixture();
     const result = configureIcons(f.project, f.source, f.declarations);

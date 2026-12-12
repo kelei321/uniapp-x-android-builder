@@ -8,6 +8,7 @@ import { readBuildConfig } from '../packages/builder-core/build.js';
 import { readOptimizationConfig } from '../packages/builder-core/optimization.js';
 import { manage } from '../packages/hbuilderx/profile-worker.js';
 import { perform } from '../packages/hbuilderx/worker.js';
+import { PNG } from 'pngjs';
 
 let root: string;
 let registry: ProfileRegistry;
@@ -32,6 +33,23 @@ function config() {
     hbuilderx: join(root, 'hx'), workspace: join(root, 'runs'), applicationId: 'example.demo',
     sdkVersion: '4.87', buildType: 'release', signing: { keystore: join(root, 'test.jks'), keyAlias: 'private-alias' } };
 }
+
+it('previews, saves and resets independent launcher and splash overrides', () => {
+  const icon = join(root, 'icon.png'), logo = join(root, 'logo.png');
+  const image = new PNG({ width: 192, height: 192, fill: true });
+  writeFileSync(icon, PNG.sync.write(image));
+  image.data.fill(255);
+  writeFileSync(logo, PNG.sync.write(image));
+  const launch = { icon, splash: { logo, background: '#FAFAFA' } };
+  const preview = manage({ action: 'launch', project: config().project, draft: launch });
+  expect(preview).toMatchObject({ sizes: ['72×72', '96×96', '144×144', '192×192'] });
+  if (!('icon' in preview) || preview.icon === preview.logo) throw new Error('Expected separate artwork');
+  registry.save('demo', { config: { ...config(), launch } });
+  const saved = editProfile(registry.config('demo'));
+  expect(saved.config.launch).toEqual(launch);
+  registry.save('demo', { config: config() }, saved.revision);
+  expect(readBuildConfig(registry.config('demo')).launch).toBeUndefined();
+});
 
 it('shares a profile with the existing build panel and does not change the default until requested', () => {
   const name = '应用';
