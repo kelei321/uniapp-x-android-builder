@@ -251,3 +251,27 @@ node dist/cli/index.js base install --config 'D:\local-config\warehouse.jsonc' -
 安装读取同工作区、同包名最近成功登记的基座，复核 APK 和来源项目。变更 manifest.json、Android 原生资源、UTS 插件文件、原生库或实际生效的优化配置后需重新构建。新增对已存在插件的引用也可能改变导出依赖，需主动重建。切换 SDK 后同样应重建。
 
 真机验收：确认 HBuilderX 控制台出现应用日志，修改页面并保存后手机内容更新，断点能命中，再调用项目实际使用的 UTS 插件。构建和安装成功不代表这些联调检查已通过。
+
+## P11 多项目配置管理
+
+给已有的 P9 JSONC 文件起名，就能在任意工作目录切换项目。同一项目的调试基座和正式包也可以分别登记。
+
+```powershell
+node dist/cli/index.js profile add warehouse --config 'D:\local-config\warehouse.jsonc'
+node dist/cli/index.js profile add shop --config 'D:\local-config\shop.jsonc'
+node dist/cli/index.js profile use warehouse
+node dist/cli/index.js profile list
+node dist/cli/index.js base build --current
+node dist/cli/index.js base install --current --device emulator-5554
+node dist/cli/index.js build --profile shop
+```
+
+`build`、`base build`、`base install` 每次都要明确选择一种配置来源：
+
+- `--current` 使用最近一次 `profile use` 选中的配置。当前选择在使用同一登记目录的终端间共享。
+- `--profile shop` 仅本次使用 shop，不改变当前选择。脚本建议固定名称或文件路径。
+- `--config <path>` 直接读取文件，不需要登记。文件内的相对路径始终以该 JSONC 所在目录为准。
+
+名称区分大小写，最多 64 个字符，以字母、汉字或数字开头，也可包含点、短横线和下划线。重名不会覆盖。`profile remove shop` 只移除登记；删除当前项后需重新选择。配置文件移动后，先移除旧登记再添加新路径。
+
+默认在用户主目录的 `.uxbuilder/profiles.json` 保存名称、绝对路径和当前选择。可用 `UXBUILDER_PROFILE_HOME` 指定独立登记目录。每次使用都重新读取配置。`profile list` 中的 `available` 仅表示配置可读取且格式有效；构建时才检查项目和工具链。不同项目若共用包名，请分配不同的 `workspace`，避免同包名基座登记相互覆盖。
