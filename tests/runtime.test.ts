@@ -6,6 +6,9 @@ const camera = 'uts.sdk.modules.DCloudUniCamera.UniCameraExtApiComponentsRegiste
 const richText = 'uts.sdk.modules.DCloudUniRichText.UniRichTextElementRegister';
 const canvas = 'io.dcloud.canvas.CanvasComponent';
 const provider = 'uts.sdk.modules.DCloudUniPaymentAlipay.UniPaymentAlipayProviderImpl';
+const wechat = 'uts.sdk.modules.DCloudUniPaymentWxpay.UniPaymentWxpayProviderImpl';
+const systemLocation = 'uts.sdk.modules.DCloudUniLocationSystem.UniLocationSystemProviderImpl';
+const tencentLocation = 'uts.sdk.modules.DCloudUniLocationTencent.UniLocationTencentProviderImpl';
 const hook = 'uts.sdk.modules.DCloudUniShareWithSystem.ShareWithSystemHook';
 function field(name: string, entries: unknown[], type = 'String') {
   const value = type === 'String[]' ? '{' + entries.map(entry => JSON.stringify(entry)).join(',') + '}' : JSON.stringify(JSON.stringify(entries));
@@ -14,7 +17,10 @@ function field(name: string, entries: unknown[], type = 'String') {
 function registrations() {
   return field('UTSEasyCom', [{ class: modal, method: 'register' }, { class: camera, method: 'register' }]) +
     field('UTSRegisterComponents', [{ class: canvas, name: 'canvas' }]) +
-    field('UTSRegisterProviders', [{ class: provider, name: 'alipay', service: 'payment' }]) +
+    field('UTSRegisterProviders', [
+      { class: provider, name: 'alipay', service: 'payment' }, { class: wechat, name: 'wxpay', service: 'payment' },
+      { class: systemLocation, name: 'system', service: 'location' }, { class: tencentLocation, name: 'tencent', service: 'location' },
+    ]) +
     field('UTSHooksClassArray', [hook], 'String[]') +
     field('UTSEasyCom', [{ class: modal, method: 'register' }, { class: richText, method: 'register' }]);
 }
@@ -44,6 +50,9 @@ describe('4.87 business runtime configuration', () => {
     const declared = filterRuntimeRegistrations(registrations(), { 'uni-payment': { alipay: {} }, 'uni-shareWithSystem': {} });
     expect(declared.retained.UTSRegisterProviders).toEqual([provider]);
     expect(declared.retained.UTSHooksClassArray).toEqual([hook]);
+    const selected = filterRuntimeRegistrations(registrations(), { 'uni-payment-wxpay': true, 'uni-location-system': true });
+    expect(selected.retained.UTSRegisterProviders).toEqual([wechat, systemLocation]);
+    expect(selected.gradle).not.toContain(tencentLocation);
   });
   it('rejects unknown registrations or incomplete template constants', () => {
     expect(() => filterRuntimeRegistrations(registrations().replace(modal, 'example.Unknown'), {})).toThrow('Unknown SDK runtime registration');

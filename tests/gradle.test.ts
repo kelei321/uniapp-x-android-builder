@@ -213,6 +213,38 @@ function businessFixture() {
 }
 
 describe('P5 business offline build integration', () => {
+  it('applies the combined Android module plan to Gradle and the business report', () => {
+    const f = businessFixture();
+    const path = join(f.business.output, f.appId, 'www/manifest.json');
+    const exported = JSON.parse(readFileSync(path, 'utf8'));
+    exported['app-android'].distribute.modules = { 'uni-storage': {}, 'uni-event': {} };
+    writeFileSync(path, JSON.stringify(exported));
+    for (const module of ['uni-storage', 'uni-payment', 'uni-payment-alipay', 'uni-payment-wxpay']) {
+      writeFileSync(join(f.sdk, 'SDK/libs', module + '-release.aar'),
+        zipFixture({ 'AndroidManifest.xml': Buffer.from('<manifest/>') }));
+    }
+    const app = join(f.project, 'app/build.gradle');
+    const alipay = 'com.alipay.sdk:alipaysdk-android:15.8.17';
+    const wechat = 'com.tencent.mm.opensdk:wechat-sdk-android:6.8.0';
+    writeFileSync(app, readFileSync(app, 'utf8') + [
+      'dependencies {', "    implementation fileTree(include: ['*.aar','*.jar'], dir: '../../SDK/libs')",
+      "    implementation '" + alipay + "'", "    implementation '" + wechat + "'", '}', '',
+    ].join('\n'));
+    const optimizationConfig = join(f.root, 'optimization.json');
+    writeFileSync(optimizationConfig, JSON.stringify({ sdkLibraries: ['uni-storage-release.aar'], excludeMaven: [alipay, wechat] }));
+    const business = { ...f.business, sourceModules: { 'uni-payment': { alipay: {} } } };
+    const result = buildAndroidOffline({ sdkVersion: '4.87', androidSdk: f.android, javaHome: f.java, workspace: f.workspace,
+      gradleUserHome: f.gradleHome, platform: 'win32', business, optimizationConfig }, f.registry, runner());
+    const text = readFileSync(join(result.project, 'app/build.gradle'), 'utf8');
+    expect(text).toContain('uni-payment-alipay-release.aar');
+    expect(text).toContain(alipay);
+    expect(text).not.toMatch(/wxpay|wechat-sdk/);
+    const report = JSON.parse(readFileSync(result.businessAssemblyReport!, 'utf8'));
+    expect(report.runtimeConfiguration.nativeModules).toMatchObject({
+      source: ['uni-payment'], exported: ['uni-event', 'uni-storage'], restoredMaven: [alipay],
+      addedLibraries: ['uni-payment-alipay-release.aar', 'uni-payment-release.aar'],
+    });
+  });
   it('applies P6 only when an explicit optimization config is supplied', () => {
     const f = businessFixture();
     const config = join(f.root, 'optimization.json');
