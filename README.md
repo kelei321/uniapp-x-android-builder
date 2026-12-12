@@ -47,6 +47,7 @@ node dist/cli/index.js history list --profile shop
 | 在手机上调试 UTS 插件 | [自定义调试基座](#p10-自定义调试基座android-vdom-487) |
 | 切换项目、使用图形界面 | [多项目配置](#p11-多项目配置管理) · [安装打包面板](#p12-hbuilderx-487-打包面板windows) |
 | 查找旧包、重新安装、释放空间 | [构建历史与产物管理](#p17-构建历史与产物管理) |
+| 自动导出 APK、补发旧包 | [产物输出管理](#p20-产物输出管理) |
 | 查明权限来自哪里、核对正式包 | [Android 权限审计](#p18-android-权限审计) |
 | 更换图标、预览启动页 | [启动页与应用图标管理](#p19-启动页与应用图标管理) |
 
@@ -433,3 +434,19 @@ node dist/cli/index.js permissions p9-ABC123 --profile shop
 - 自选 PNG 边长 192～4096 像素，单张不超过 8 MiB，建议使用 1024 × 1024 母图。图标按 hdpi、xhdpi、xxhdpi、xxxhdpi 分别生成 72、96、144、192 像素的正方形资源。省略 `icon` 时沿用项目原图，不重新编码。
 - `splash` 可单独使用。Android 12 及以上使用系统启动主题，为圆形遮罩预留透明边距；较早版本使用背景色和居中标志。预览展示配色与标志，实际显示时长和遮罩由系统控制。
 - 资源仅写入隔离的 Android 工程，不改写项目清单。更新源码后先运行 `npm ci` 和 `npm run build`，同时更新两个插件目录（包含各自的 `runtime`）。
+
+## P20 产物输出管理
+
+在「Android 配置管理 → 编辑配置」选择 **APK 输出目录**，保存后在「Android 本地打包」刷新配置。构建成功后点「定位交付副本」。留空时只保留原始 APK。CLI 可在 P9 配置中加入 `"outputDir": "./交付"`，相对路径以配置文件所在目录为准。输出目录须与构建目录、项目和工具链分开，父目录须已存在。
+
+每次只导出一个 APK，例如 `example.shop-1.2.3-123-release-p9-ABC123.apk`。文件名依次包含包名、版本名、版本号、类型（`debug`、`release` 或 `base`）和会话编号。基座仅供调试。导出前按构建报告核对 SHA256，已有同名文件不会被覆盖。
+
+构建结果和报告中的 `apkPath` 仍指向原始 APK，历史定位和安装都使用它。自动导出成功时查看 `delivery.path`；若构建成功但导出失败，`passed` 仍为 true，CLI 构建退出码仍为 0，原因见 `delivery.error`。自动交付脚本应检查 `delivery.path`。
+
+要补发旧包或重试，先换用可写的输出目录或移走重名副本，再在「查看历史」选择记录，点击「导出 APK」。也可以用 `history list` 返回的编号执行：
+
+```powershell
+node dist/cli/index.js history export p9-ABC123 --profile shop
+```
+
+重新导出使用当前配置，返回副本的 `path`，无需重新编译。原始 APK 缺失或内容已变化时会拒绝导出。

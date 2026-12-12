@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { withoutSigningEnvironment } from '../packages/builder-core/signing.js';
 import { installBase } from '../packages/builder-core/base-install.js';
@@ -46,7 +47,7 @@ function fixture(buildType = 'debug') {
     for (const name of ['gradle-build-report.json', 'apk-validation-report.json']) put(join(workspace, 'reports', name), JSON.stringify({ passed: true }));
     const businessAssemblyReport = join(workspace, 'business-report.json'); put(businessAssemblyReport, JSON.stringify({ passed: true }));
     return { passed: true, buildKind: 'business', buildType: options.buildType, workspace, project: native, applicationId: 'example.test', versionCode: 123, versionName: '1.2.3',
-      apkPath: apk, apkSize: readFileSync(apk).length, apkSha256: 'a'.repeat(64), validationPassed: options.buildType === 'release', r8Enabled: options.buildType === 'release', businessAssemblyReport } as ReturnType<typeof buildAndroidOffline>;
+      apkPath: apk, apkSize: readFileSync(apk).length, apkSha256: createHash('sha256').update(readFileSync(apk)).digest('hex'), validationPassed: options.buildType === 'release', r8Enabled: options.buildType === 'release', businessAssemblyReport } as ReturnType<typeof buildAndroidOffline>;
   });
   return { root, project, file, config, services: { preflight, compile, build } };
 }
@@ -67,6 +68,36 @@ function release() {
 afterEach(() => { vi.unstubAllEnvs(); for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }); });
 
 describe('configured source-to-APK builds', () => {
+  it.each(['debug', 'release'])('exports only the %s APK and keeps the original', type => {
+    const f = type === 'release' ? release() : fixture();
+    put(f.file, JSON.stringify({ ...readBuildConfig(f.file), outputDir: './交付' }));
+    const report = buildProject(f.file, f.services);
+    const name = 'example.test-1.2.3-123-' + type + '-' + basename(report.workspace) + '.apk';
+    const path = join(f.root, '交付', name);
+    expect(report.delivery).toEqual({ path });
+    expect(readFileSync(path)).toEqual(readFileSync(report.apkPath!));
+    expect(readdirSync(dirname(path))).toEqual([name]);
+  });
+
+  it('keeps the completed build available for retry after an output failure', () => {
+    const f = fixture();
+    const config = { ...f.config, outputDir: 'blocked' };
+    put(f.file, JSON.stringify(config));
+    put(join(f.root, 'blocked'), 'existing file');
+    const report = buildProject(f.file, f.services);
+    expect(report).toMatchObject({ passed: true, delivery: { error: expect.stringContaining('输出目录') } });
+    expect(JSON.parse(readFileSync(join(report.workspace, 'reports/build-report.json'), 'utf8')).delivery).toEqual(report.delivery);
+    put(f.file, JSON.stringify({ ...config, outputDir: 'retry' }));
+    const args = ['history', 'export', basename(report.workspace), '--config', f.file];
+    const result = runCli(args, '1');
+    const { path } = JSON.parse(result.stdout);
+    expect(readFileSync(path)).toEqual(readFileSync(report.apkPath!));
+    put(path, 'keep');
+    expect(runCli(args, '1').stderr).toContain('未覆盖');
+    expect(readFileSync(path, 'utf8')).toBe('keep');
+    expect(f.services.build).toHaveBeenCalledTimes(1);
+  });
+
   it.each(['debug', 'release'])('installs only the selected online device and intact %s app', buildType => {
     const f = fixture(buildType);
     const config = readBuildConfig(f.file);
@@ -132,7 +163,9 @@ describe('configured source-to-APK builds', () => {
       expect(options).toMatchObject({ debugBase: true, buildType: 'debug', signing: undefined });
       return { ...build(options), debugBase: true, baseOptimization: { excludeMaven: [], minify: false }, validationPassed: true };
     });
+    put(f.file, JSON.stringify({ ...f.config, outputDir: 'out' }));
     const report = buildBase(f.file, f.services);
+    expect(report.delivery).toEqual({ path: join(f.root, 'out', 'example.test-1.2.3-123-base-' + basename(report.workspace) + '.apk') });
     expect(report.apkPath).toMatch(/android_debug\.apk$/);
     expect(report.debugBase).toBe(true);
     const validate = () => ({ ...emptyApkValidation(report.apkPath), validationPassed: true, apkSha256: report.apkSha256 });

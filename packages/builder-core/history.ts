@@ -1,6 +1,6 @@
 import { lstatSync, readdirSync, realpathSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
-import { buildWorkspace, type BuildConfig } from './build.js';
+import { buildWorkspace, deliverApk, type BuildConfig } from './build.js';
 import { installBase } from './base-install.js';
 import { adb, installOnDevice } from './devices.js';
 import { SdkRegistry } from './sdk/registry.js';
@@ -85,6 +85,12 @@ export function locate(config: BuildConfig, id: string, target: 'apk' | 'report'
   const file = target === 'apk' ? entry.apkPath : entry[target];
   if (!file) throw new Error('产物或日志不可用，请刷新历史');
   return file;
+}
+
+export function exportSession(config: BuildConfig, id: string) {
+  const entry = readSession(config, id);
+  return deliverApk(config, { workspace: entry.workspace, buildType: entry.buildType, debugBase: entry.base,
+    apkPath: entry.apkPath, apkSha256: entry.checksum, versionName: entry.version, versionCode: entry.code });
 }
 
 export function reinstall(config: BuildConfig, id: string, serial?: string, run = adb, validate = validateApk) {
