@@ -335,7 +335,7 @@ node dist/cli/index.js build --profile shop
 先用 USB 授权调试，或通过无线调试完成 ADB 配对和连接。面板在读取配置和构建成功后自动查询当前 Android SDK 的设备，也可以点「刷新设备」。只有一台在线且已授权的设备时自动选中；多台时按型号和序列号选择。离线或未授权的设备不能安装。
 
 - **安装调试基座**：选择「自定义调试基座」，安装该项目最近登记的基座。安装前会重新检查原生依赖、项目配置和 APK；发生变化时请重新生成基座。
-- **安装应用**：在当前面板生成 Debug 或 Release 应用后，点击相应的安装按钮。切换或刷新项目配置后，可通过「查看历史」重新安装旧包。安装前会核对本次构建的 APK 完整性。
+- **安装应用**：在当前面板生成 Debug 或 Release 应用后，点击相应的安装按钮。切换或刷新项目配置后，可通过「构建历史」重新安装旧包。安装前会核对本次构建的 APK 完整性。
 
 安装会再次核对选中的设备，并使用 `adb -s <序列号> install -r` 更新同包名应用。基座和正式包的签名可能不同；如出现 `INSTALL_FAILED_UPDATE_INCOMPATIBLE`，请先确认设备、签名和数据备份。面板不会自动卸载应用或清除数据。
 
@@ -383,7 +383,7 @@ node dist/cli/index.js build --profile shop
 
 ## P17 构建历史与产物管理
 
-在「Android 本地打包」选择配置，点击「查看历史」。按报告修改时间从新到旧列出当前工作区同包名的应用和基座，包括失败记录。选择对比基准可查看版本、大小和阶段总耗时。点击「定位 APK」「构建报告」或对应阶段的日志按钮，在资源管理器中定位文件。没有最终报告的会话不显示。
+在「Android 本地打包」选择配置，点击「构建历史」。按报告修改时间从新到旧列出当前工作区同包名的应用和基座，包括失败记录。选择对比基准可查看版本、大小和阶段总耗时。点击「定位 APK」「构建报告」或对应阶段的日志按钮，在资源管理器中定位文件。没有最终报告的会话不显示。
 
 命令行沿用 P11 的配置来源。先列出历史，再把示例编号替换为返回的 `id`：
 
@@ -399,7 +399,7 @@ node dist/cli/index.js history preview p9-ABC123 --profile shop
 
 ## P18 Android 权限审计
 
-要确认正式包是否申请了相机权限，在「Android 本地打包 → 查看历史」选择对应的 Release 记录，点击「核对 APK 权限」，展开 `CAMERA` 查看来源。工具校验 APK 与构建报告的摘要及包名，用 Android SDK 的 `aapt2` 读取实际声明。这里显示的是安装包声明，不代表用户已授权。
+要确认正式包是否申请了相机权限，在「Android 本地打包 → 构建历史」选择对应的 Release 记录，点击「核对 APK 权限」，展开 `CAMERA` 查看来源。工具校验 APK 与构建报告的摘要及包名，用 Android SDK 的 `aapt2` 读取实际声明。这里显示的是安装包声明，不代表用户已授权。
 
 「扫描当前项目」无需先构建。命令行提供同样的只读检查，第二条命令的编号来自 `history list`：
 
@@ -443,7 +443,7 @@ node dist/cli/index.js permissions p9-ABC123 --profile shop
 
 构建结果和报告中的 `apkPath` 仍指向原始 APK，历史定位和安装都使用它。自动导出成功时查看 `delivery.path`；若构建成功但导出失败，`passed` 仍为 true，CLI 构建退出码仍为 0，原因见 `delivery.error`。自动交付脚本应检查 `delivery.path`。
 
-要补发旧包或重试，先换用可写的输出目录或移走重名副本，再在「查看历史」选择记录，点击「导出 APK」。也可以用 `history list` 返回的编号执行：
+要补发旧包或重试，先换用可写的输出目录或移走重名副本，再在「构建历史」选择记录，点击「导出 APK」。也可以用 `history list` 返回的编号执行：
 
 ```powershell
 node dist/cli/index.js history export p9-ABC123 --profile shop
@@ -455,7 +455,7 @@ node dist/cli/index.js history export p9-ABC123 --profile shop
 
 应用或基座构建失败后，打包面板和 CLI 会在原始错误前显示排查建议。比如看到「Gradle 发行版不可用」，先检查 `gradleUserHome` 下的 `wrapper/dists`；看到「离线依赖未命中」，则从 Gradle 日志找到缺失的 Maven 坐标和版本。
 
-要排查旧记录，在「Android 本地打包 → 查看历史」选中失败会话，点「诊断失败原因」。也可以使用 `history list` 中的会话编号：
+要排查旧记录，在「Android 本地打包 → 构建历史」选中失败会话，点「诊断失败原因」。也可以使用 `history list` 中的会话编号：
 
 ```powershell
 node dist/cli/index.js history diagnose p9-ABC123 --profile shop
@@ -464,3 +464,13 @@ node dist/cli/index.js history diagnose p9-ABC123 --profile shop
 新会话的 `reports/build-report.json` 保留 `failedStage` 和 `failure`，并在 `diagnosis` 中记录分类（`code`）、摘要（`title`）、建议（`advice`）和依据文件（`source`）。历史诊断按当前规则重新分析，不写回报告，也不触发构建。
 
 诊断优先使用报告。编译或 Gradle 阶段的错误若无法直接归类，再检查该阶段主命令的标准错误和标准输出日志，每个文件最多读取末尾 256 KiB。建议基于已识别的错误特征；结果为 `UNKNOWN` 时，请打开对应日志或构建报告查找首条错误。
+
+## P22 打包与配置界面
+
+在「Android 本地打包」选择项目后，用顶部导航切换：
+
+- **打包**：展开「项目与输出目录」核对路径，直接选择基座或应用。运行记录显示在构建按钮下方，安装设备在记录之后。
+- **构建历史**：首次进入自动加载。切回打包或权限审计后再返回，保留已选记录和对比基准。外部构建完成后点「刷新历史」。
+- **权限审计**：扫描当前项目，或从构建历史点击「核对 APK 权限」自动切到此页。
+
+在「Android 配置管理」展开「构建与输出目录」可核对保存的位置。编辑时用上方分组切换字段，最后点「保存配置」。如需取消登记，在「项目」分组末尾选择「移除配置」。

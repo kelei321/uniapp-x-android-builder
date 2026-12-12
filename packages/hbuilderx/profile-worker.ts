@@ -15,6 +15,7 @@ export function manage({ action, name, revision, draft, project }: Request) {
       try {
         const { config, abiFilters, minify, revision } = editProfile(profile.config);
         return { name: profile.name, revision, project: config.project, applicationId: config.applicationId,
+          workspace: config.workspace, outputDir: config.outputDir,
           buildType: config.buildType, abiFilters, minify, certificate: config.signing && basename(config.signing.keystore) };
       } catch {
         return { name: profile.name, unavailable: true };

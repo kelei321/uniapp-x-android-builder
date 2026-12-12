@@ -14,6 +14,42 @@ it('keeps the current and historical APK installation controls distinct', () => 
   expect(ids).toEqual(expect.arrayContaining(['device', 'install', 'historyDevice', 'installHistory']));
 });
 
+it('loads history on first entry and preserves the selection without keeping a confirmation open', () => {
+  const html = readFileSync('extension/panel.html', 'utf8');
+  const script = html.split('<script>')[1]!.split('</script>')[0]!;
+  const views = Object.fromEntries([...html.matchAll(/id="([^"]+)" aria-controls="([^"]+)"/g)].map(m => [m[1], m[2]]));
+  const controls = new Map<string, Record<string, unknown>>();
+  function getElementById(id: string) {
+    if (!controls.has(id)) controls.set(id, { options: [], add: vi.fn(), selectedIndex: 0, appendChild: vi.fn(),
+      hidden: true, setAttribute: vi.fn(), getAttribute: () => views[id] });
+    return controls.get(id)!;
+  }
+  const bridge = { onDidReceiveMessage: vi.fn(), postMessage: vi.fn() };
+  const window = { hbuilderx: bridge, scrollTo: vi.fn() };
+  vi.useFakeTimers();
+  const document = { getElementById, createElement: () => ({ children: [], appendChild: vi.fn() }) };
+  runInNewContext(script, { window, document, Option: class {}, setTimeout, clearTimeout, clearInterval, Date });
+  const receive = bridge.onDidReceiveMessage.mock.calls[0]![0];
+  receive({ result: { profiles: [{ name: 'test', available: true }], current: 'test' } });
+  receive({ result: { project: 'src', applicationId: 'example.app', buildType: 'debug' } });
+  receive({ result: { devices: [] } });
+  const click = (id: string) => (getElementById(id).onclick as () => void)();
+  click('historyView');
+  expect(bridge.postMessage).toHaveBeenLastCalledWith(expect.objectContaining({ action: 'history', name: 'test' }));
+  receive({ result: { entries: [{ id: 'p9-ABC123', passed: true, finished: '2026-01-01', durationMs: 20 }] } });
+  getElementById('session').value = 'p9-ABC123';
+  click('preview');
+  receive({ result: { bytes: 42 } });
+  expect(getElementById('confirm').hidden).toBe(false);
+  bridge.postMessage.mockClear();
+  click('auditView');
+  expect(getElementById('confirm').hidden).toBe(true);
+  expect(getElementById('permissions').hidden).toBe(false);
+  click('historyView');
+  expect(getElementById('session').value).toBe('p9-ABC123');
+  expect(bridge.postMessage).not.toHaveBeenCalled();
+});
+
 it('keeps masked signing prompts and passwords scoped to one Release worker', async () => {
   const env = { UXBUILDER_ANDROID_STORE_PASSWORD: 'inherited' };
   const showInputBox = vi.fn().mockResolvedValueOnce(undefined).mockResolvedValueOnce(' key ');

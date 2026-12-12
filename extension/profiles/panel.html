@@ -3,46 +3,18 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="../panel.css">
 <style>
-:root { color-scheme:light; --bg:#f8faf9; --surface:#fff; --ink:#182b2a; --muted:#596e6c; --line:#d6dfdc; --green:#08755d; --tint:#e1f3eb; --danger:#aa341b }
-@media(prefers-color-scheme:dark) {
-  :root { color-scheme:dark; --bg:#191f24; --surface:#242d32; --ink:#f1f6f5; --muted:#aec1bd; --line:#404b51; --green:#68d5b5; --tint:#163e36; --danger:#ff9e85 }
-}
-* { box-sizing:border-box }
-body { margin:auto; padding:18px; max-width:560px; background:var(--bg); color:var(--ink); font:14px/1.55 "Microsoft YaHei UI",sans-serif }
-header, .row, .actions { display:flex; align-items:center; gap:10px }
-header { margin-bottom:22px }
-svg { width:28px; height:28px; color:var(--green); flex:none }
-h1,h2,p { margin:0 }
-h1 { font-size:17px; flex:1 }
-h2,label { font-weight:600; font-size:14px }
-button,select { color:inherit; font:inherit; min-height:36px; border:1px solid var(--line); background:var(--surface); border-radius:6px; padding:6px 10px; cursor:pointer }
-button:hover:not(:disabled),select:hover:not(:disabled) { border-color:var(--green) }
-:focus-visible { outline:2px solid var(--green); outline-offset:2px }
-:disabled { opacity:.55; cursor:default }
-select { width:100%; margin:7px 0 12px }
-dl { margin:0 0 19px; display:grid; grid-template-columns:auto 1fr; gap:8px 14px; font-size:13px }
-dt { color:var(--muted) }
-dd { margin:0; overflow-wrap:anywhere; font-family:Consolas,"Microsoft YaHei UI",monospace }
-.actions { margin:4px 0 22px; flex-wrap:wrap }
-#save,#edit { flex:1; min-width:116px; background:#08755d; color:white; font-weight:600; border-color:transparent }
-#edit:hover:not(:disabled),#save:hover:not(:disabled) { background:#075f4b }
-#refresh,.plain { border:none; background:none; color:var(--green); padding:4px }
 .row label:first-child { margin-right:auto }
 #editor .row { gap:6px }
 #editor h1 { overflow-wrap:anywhere }
 #editor fieldset { border:none; margin:0; padding:0; min-width:0 }
-#editor input[type=text] { width:100%; min-width:0; font:inherit; color:inherit; background:var(--surface); border:1px solid var(--line); border-radius:6px; padding:7px 9px }
 #editor .row input:not(:focus) { direction:rtl; text-align:left; text-overflow:ellipsis }
-#editor input[type=checkbox] { accent-color:#08755d; width:16px; height:16px; margin:0 }
 #editor label { display:block; margin:12px 0 5px }
 #editor select { margin:0 }
 #editor .choice { display:flex; align-items:center; gap:7px; font-weight:400; margin:0 }
 #archList { display:grid; grid-template-columns:repeat(auto-fit,minmax(118px,1fr)); gap:8px; margin:12px 0 }
 #archList label { padding:8px; border:1px solid var(--line); background:var(--surface); border-radius:6px; font:13px Consolas,monospace }
-#tabs { margin:12px 0; display:flex; border-bottom:1px solid var(--line) }
-#tabs button { flex:auto; padding:4px; border:0; background:none; color:var(--muted); border-radius:0; border-bottom:2px solid transparent }
-#tabs button[aria-pressed=true] { color:var(--green); border-color:var(--green); font-weight:600 }
 #artwork { display:flex; align-items:center; justify-content:space-evenly; padding:14px 6px; background:var(--tint); border-radius:10px; margin-top:12px }
 #artwork figure { text-align:center; font-size:13px; margin:0 }
 #artwork img { display:block; margin:auto; width:64px; height:64px }
@@ -56,36 +28,46 @@ dd { margin:0; overflow-wrap:anywhere; font-family:Consolas,"Microsoft YaHei UI"
 #assets #hex { direction:ltr }
 #sizes { display:grid; grid-template-columns:repeat(4,1fr); text-align:center; font-size:12px }
 #sizes strong { display:block; color:var(--ink); font-weight:500 }
-.hint { color:var(--muted); margin:8px 0; font-size:13px; overflow-wrap:anywhere }
 #editError,#remove { color:var(--danger); overflow-wrap:anywhere }
-#editor .actions { margin:16px 0 8px }
-#remove { margin-top:10px }
 #deleteBox { border-top:1px solid var(--line); margin-top:16px; padding-top:12px }
 #confirmRemove { color:var(--danger) }
 
-section { border-top:1px solid var(--line); padding-top:16px; margin-top:16px }
-#summary { overflow-wrap:anywhere }
-#summary h2 { font-size:16px }
-#summary dl { margin-top:16px }
+#packaging section { border-top:1px solid var(--line); margin-top:16px; padding-top:16px }
+#summary { margin:14px 0 }
+#summary h2 { font:600 15px/1.5 Consolas,"Microsoft YaHei UI",monospace }
+#summary dl { padding-top:12px; border-top:1px solid var(--line); margin:12px 0 16px }
+#summary details { border-top:1px solid var(--line); padding-top:10px; margin-bottom:14px }
+#summary summary { font-size:13px; color:var(--green) }
+#summary details dl { border:none; padding:0; margin:8px 0 }
+#summary details dd { text-align:left }
 #notice { margin:10px 0; border-radius:6px; padding:10px 12px; background:var(--tint); color:var(--green); font-size:13px; overflow-wrap:anywhere }
 #notice:empty { display:none }
 #notice.error { color:var(--danger); background:var(--surface); border-left:3px solid var(--danger) }
-#editError:not(:empty) { padding:10px 0 }
+#editError:not(:empty) { padding:8px 0; max-height:25vh; overflow:auto }
 #editor .row button { white-space:nowrap }
 #dashboard select { margin-top:3px }
-#dashboard .actions { margin-bottom:12px }
-button:not(:disabled):hover { background:var(--tint) }
 #new { font-weight:600 }
-[hidden] { display:none!important }
-@media(max-width:310px) {
-  body { padding:12px }
-  header { gap:6px }
-  h1 { font-size:15px }
-  header svg { width:22px }
-  #refresh { font-size:12px }
-  .actions { gap:6px }
+#editor footer { padding-top:10px; border-top:1px solid var(--line) }
+#editor #remove { margin-top:12px }
+#tabs { margin-bottom:0 }
+#formBody { padding:4px 3px 14px; margin:0 -3px }
+@media(min-height:420px) {
+  #editor { height:calc(100vh - 32px) }
+  #editor fieldset { height:100% }
+  #formLayout { display:flex; flex-direction:column; max-height:100% }
+  #formBody { overflow:auto; min-height:90px }
 }
-@media(max-width:240px) { header svg { display:none } .actions button { width:100% } }
+#use { min-height:40px }
+#profileName:read-only { background:var(--bg); color:var(--muted) }
+@media(max-width:330px) {
+  #tabs { display:grid; grid-template-columns:1fr 1fr; gap:4px; padding:6px 0 }
+  #tabs button { min-height:32px; border:none; border-radius:6px }
+  #tabs button[aria-pressed=true] { background:var(--tint) }
+}
+@media(max-width:250px) {
+  #sizes { grid-template-columns:1fr 1fr }
+  #artwork,#deleteBox .row { flex-wrap:wrap }
+}
 </style>
 </head>
 <body>
@@ -97,8 +79,7 @@ button:not(:disabled):hover { background:var(--tint) }
 </header>
 <div class="row"><label for="profiles">项目配置</label><button class="plain" id="new">＋ 新建</button></div>
 <select id="profiles" disabled></select>
-<div id="summary" hidden>
-<section>
+<section id="summary" class="card" hidden>
 <h2 id="app"></h2>
 <p id="projectPath" class="hint"></p>
 <dl>
@@ -107,18 +88,22 @@ button:not(:disabled):hover { background:var(--tint) }
 <dt>架构</dt><dd id="abi"></dd>
 <dt>R8 缩减</dt><dd id="r8"></dd>
 </dl>
-<div class="actions"><button id="edit">编辑配置</button><button id="use">设为默认</button></div>
+<details id="directories"><summary>构建与输出目录</summary>
+<dl><dt>构建目录</dt><dd id="buildPath"></dd><dt>APK 副本</dt><dd id="outputPath"></dd></dl>
+</details>
+<div class="actions"><button class="primary" id="edit">编辑配置</button><button id="use">设为默认</button></div>
 </section>
-</div>
 <p id="notice" role="status"></p>
 <p class="hint" id="tip">保存后，请在「Android 本地打包」刷新配置。</p>
 </main>
 <div id="editor" hidden>
 <fieldset id="fields">
-<div class="row"><h1 id="editTitle">新建配置</h1><button id="cancel" class="plain">取消</button></div>
+<div id="formLayout">
+<h1 id="editTitle">新建配置</h1>
 <nav id="tabs" aria-label="配置分组">
 <button data-tab="general">项目</button><button data-tab="packaging">签名与架构</button><button data-tab="assets">图标与启动页</button><button data-tab="tools">工具链</button>
 </nav>
+<div id="formBody">
 <div id="general">
 <label for="profileName">配置名称</label><input id="profileName" type="text" maxlength="64" placeholder="例如 shop-release">
 <label for="project">项目目录</label><div class="row"><input type="text" id="project" placeholder="包含 manifest.json 的目录"><button data-pick="project">选择</button></div>
@@ -127,6 +112,8 @@ button:not(:disabled):hover { background:var(--tint) }
 <label for="workspace">构建目录</label><div class="row"><input type="text" id="workspace" placeholder="项目外的独立目录"><button data-pick="workspace">选择</button></div>
 <label for="outputDir">APK 输出目录（可选）</label><div class="row"><input type="text" id="outputDir" placeholder="留空不导出副本"><button data-pick="outputDir">选择</button></div>
 <p class="hint">保存为本地配置副本，原配置文件不变。</p>
+<button id="remove" class="plain">移除配置</button>
+<div id="deleteBox" hidden><p class="hint" id="confirmText"></p><div class="row"><button id="keep">取消</button><button id="confirmRemove">确认移除</button></div></div>
 </div>
 <div id="assets" hidden>
 <div class="row"><h2>应用图标</h2><button class="plain" id="resetLaunch">恢复默认</button></div>
@@ -175,10 +162,12 @@ button:not(:disabled):hover { background:var(--tint) }
 <label for="javaHome">JDK 17</label><div class="row"><input type="text" id="javaHome"><button data-pick="javaHome">选择</button></div>
 <label for="gradleUserHome">Gradle 缓存目录（可选）</label><div class="row"><input type="text" id="gradleUserHome" placeholder="默认用户缓存"><button data-pick="gradleUserHome">选择</button></div>
 </div>
+</div>
+<footer>
 <p id="editError" role="alert"></p>
-<div class="actions"><button id="save">保存配置</button></div>
-<button id="remove" class="plain">移除配置</button>
-<div id="deleteBox" hidden><p class="hint" id="confirmText"></p><div class="row"><button id="keep">取消</button><button id="confirmRemove">确认移除</button></div></div>
+<div class="actions"><button id="cancel">取消</button><button class="primary" id="save">保存配置</button></div>
+</footer>
+</div>
 </fieldset>
 </div>
 <script>
@@ -201,6 +190,8 @@ function request(kind, data={}) {
   action = kind
   busy(true)
   if (kind === 'list') {
+    $('summary').hidden = true
+    status('正在读取配置…')
     loading = setTimeout(() => {
       busy(false)
       status('读取配置超时，请点击刷新。',true)
@@ -215,6 +206,8 @@ function showSummary() {
   if (item.unavailable) return status('配置不可用，请检查本机配置文件。',true)
   $('app').textContent = item.applicationId
   $('projectPath').textContent = item.project
+  $('buildPath').textContent = item.workspace
+  $('outputPath').textContent = item.outputDir || '未设置，仅保留原始 APK'
   $('kind').textContent = item.buildType === 'release' ? 'Release' : 'Debug'
   $('certificate').textContent = item.certificate || '环境变量'
   $('abi').textContent = item.abiFilters ? item.abiFilters.join('、') : '跟随项目配置'
@@ -225,6 +218,9 @@ function showSummary() {
 }
 const paths = ['project','workspace','outputDir','hbuilderx','androidSdk','javaHome','gradleUserHome']
 function tab(id) {
+  $('formBody').scrollTop = 0
+  $('deleteBox').hidden = true
+  $('remove').hidden = !editing.revision
   for (const button of document.querySelectorAll('[data-tab]')) {
     const selected = button.dataset.tab === id
     button.setAttribute('aria-pressed',String(selected))
@@ -299,8 +295,6 @@ function openEditor(data) {
   $('editTitle').textContent = existing ? $('profiles').value : '新建配置'
   $('profileName').value = existing ? $('profiles').value : ''
   $('profileName').readOnly = existing
-  $('remove').hidden = !existing
-  $('deleteBox').hidden = true
   for (const id of [...paths,'applicationId','buildType']) $(id).value = config[id] || ''
   $('signature').value = config.signing || !existing ? 'file' : 'env'
   const certificates = $('certificates')
@@ -324,7 +318,10 @@ function openEditor(data) {
   tab('general')
   $('editor').onclick = event => {
     const {pick,tab:section} = event.target.dataset
-    if (section) tab(section)
+    if (section) {
+      tab(section)
+      window.scrollTo(0,0)
+    }
     if (section === 'assets' && $('project').value.trim()) previewLaunch()
     if (pick) {
       picking = pick
@@ -466,6 +463,7 @@ $('remove').onclick = () => {
   $('remove').hidden = true
   $('deleteBox').hidden = false
   $('confirmText').textContent = '移除「' + $('profiles').value + '」的登记？项目、证书和配置文件将保留。'
+  $('keep').focus()
 }
 $('keep').onclick = () => { $('deleteBox').hidden = true; $('remove').hidden = false }
 $('confirmRemove').onclick = () => editorRequest('remove',{revision:editing.revision})
