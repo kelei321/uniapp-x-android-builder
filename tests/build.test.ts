@@ -4,6 +4,7 @@ import { dirname, join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { withoutSigningEnvironment } from '../packages/builder-core/signing.js';
 import { installBase } from '../packages/builder-core/base-install.js';
+import { installApp, listDevices } from '../packages/builder-core/devices.js';
 import { emptyApkValidation } from '../packages/builder-core/apk-validation.js';
 import { buildBase, buildProject, readBuildConfig } from '../packages/builder-core/build.js';
 import { compileProject } from '../packages/builder-core/compiler.js';
@@ -66,6 +67,35 @@ function release() {
 afterEach(() => { vi.unstubAllEnvs(); for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }); });
 
 describe('configured source-to-APK builds', () => {
+  it.each(['debug', 'release'])('installs only the selected online device and intact %s app', buildType => {
+    const f = fixture(buildType);
+    const config = readBuildConfig(f.file);
+    put(join(config.androidSdk, 'platform-tools', process.platform === 'win32' ? 'adb.exe' : 'adb'), 'synthetic');
+    const apk = join(config.workspace, 'p9-Ab1234', 'artifacts', 'app-' + buildType + '.apk');
+    put(apk, 'abc');
+    const app = { project: config.project, applicationId: config.applicationId, apk,
+      apkSha256: 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad' };
+    const serial = '10.0.0.8:43210';
+    const output = ['List of devices attached', serial + ' device product:test model:Pixel_8 transport_id:3',
+      'abc device usb:1-1 model:Phone', 'adb-abc._adb-tls-connect._tcp offline', 'other unauthorized'].join('\r\n');
+    const run = vi.fn((_file: string, args: string[]) => args[0] === 'devices' ? output : 'Success\n');
+    expect(listDevices(config, run)).toMatchObject([
+      { serial, wireless: true, model: 'Pixel 8' }, { serial: 'abc', wireless: false },
+      { state: 'offline', wireless: true }, { state: 'unauthorized' },
+    ]);
+    expect(installApp(config, app, serial, run).device).toBe(serial);
+    expect(run.mock.lastCall?.[1]).toEqual(['-s', serial, 'install', '-r', apk]);
+    run.mockReturnValueOnce('abc device');
+    expect(() => installApp(config, app, serial, run)).toThrow('Select one');
+    expect(run.mock.lastCall?.[1]).toEqual(['devices', '-l']);
+    run.mockReturnValueOnce(output).mockReturnValueOnce('Failure [INSTALL_FAILED_UPDATE_INCOMPATIBLE]');
+    expect(() => installApp(config, app, serial, run)).toThrow('INSTALL_FAILED_UPDATE_INCOMPATIBLE');
+    run.mockClear();
+    expect(() => installApp(config, { ...app, project: 'other' }, serial, run)).toThrow('重新打包');
+    put(apk, 'changed');
+    expect(() => installApp(config, app, serial, run)).toThrow('重新打包');
+    expect(run).not.toHaveBeenCalled();
+  });
   it('limits panel requests to registered profiles and rejects stale project selections', () => {
     const f = release();
     vi.stubEnv('UXBUILDER_PROFILE_HOME', f.root);
@@ -149,14 +179,19 @@ describe('configured source-to-APK builds', () => {
     const invalid = runCli(['build', '--config', f.file, '--password', 'never-print-me'], '0.1.0');
     expect(invalid.exitCode).toBe(1); expect(invalid.stderr).not.toContain('never-print-me');
   });
-  it('compiles fresh copies on each run and passes only their output/icons to Gradle', () => {
+  it('compiles fresh copies and passes each snapshot’s Android modules to Gradle', () => {
     const f = fixture();
     const onStage = vi.fn();
     const first = buildProject(f.file, { ...f.services, onStage });
     expect(onStage.mock.calls).toEqual(first.stages.map(stage => [stage.name, first.workspace]));
     expect(readFileSync(first.apkPath!, 'utf8')).toBe('first-source');
     put(join(f.project, 'main.uts'), 'changed-source');
+    const manifest = join(f.project, 'manifest.json');
+    const modules = { 'uni-location': { system: {} } };
+    put(manifest, '// Android modules\n' + JSON.stringify({ ...JSON.parse(readFileSync(manifest, 'utf8')),
+      'app-android': { distribute: { modules } } }));
     const second = buildProject(f.file, f.services);
+    expect(f.services.build.mock.calls.map(([options]) => options.business?.sourceModules)).toEqual([{}, modules]);
     expect(readFileSync(second.apkPath!, 'utf8')).toBe('changed-source');
     expect(second.workspace).not.toBe(first.workspace);
     expect(second).toMatchObject({ passed: true, buildType: 'debug', validationPassed: false, businessVerified: false });

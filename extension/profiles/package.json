@@ -1,0 +1,33 @@
+{
+  "id": "uxbuilder-profiles",
+  "name": "uxbuilder-profiles",
+  "displayName": "Android 配置管理",
+  "description": "管理本机 uni-app x Android 项目、签名证书与 CPU 架构",
+  "version": "0.1.0",
+  "publisher": "uxbuilder",
+  "engines": {
+    "HBuilderX": "^4.87.0"
+  },
+  "main": "extension.js",
+  "activationEvents": [
+    "onView:uxbuilder.profiles"
+  ],
+  "contributes": {
+    "viewsContainers": {
+      "rightside": [
+        {
+          "id": "uxbuilder.profiles",
+          "title": "Android 配置管理"
+        }
+      ]
+    },
+    "views": {
+      "uxbuilder.profiles": [
+        {
+          "id": "uxbuilder.profiles",
+          "title": "Android 配置管理"
+        }
+      ]
+    }
+  }
+}

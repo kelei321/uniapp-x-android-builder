@@ -40,10 +40,10 @@ const registrationModules: Readonly<Record<string, readonly string[]>> = {
   'io.dcloud.canvas.CanvasComponent': [],
   'uts.sdk.modules.DCloudUniAd.AdComponent': ['uni-ad'],
   'uts.sdk.modules.DCloudUniVideo.VideoComponent': ['uni-video'],
-  'uts.sdk.modules.DCloudUniPaymentAlipay.UniPaymentAlipayProviderImpl': ['uni-payment'],
-  'uts.sdk.modules.DCloudUniPaymentWxpay.UniPaymentWxpayProviderImpl': ['uni-payment'],
-  'uts.sdk.modules.DCloudUniLocationSystem.UniLocationSystemProviderImpl': ['uni-location'],
-  'uts.sdk.modules.DCloudUniLocationTencent.UniLocationTencentProviderImpl': ['uni-location'],
+  'uts.sdk.modules.DCloudUniPaymentAlipay.UniPaymentAlipayProviderImpl': ['uni-payment-alipay'],
+  'uts.sdk.modules.DCloudUniPaymentWxpay.UniPaymentWxpayProviderImpl': ['uni-payment-wxpay'],
+  'uts.sdk.modules.DCloudUniLocationSystem.UniLocationSystemProviderImpl': ['uni-location-system'],
+  'uts.sdk.modules.DCloudUniLocationTencent.UniLocationTencentProviderImpl': ['uni-location-tencent'],
   'uts.sdk.modules.DCloudUniShareWithSystem.ShareWithSystemHook': ['uni-shareWithSystem'],
   'uts.sdk.modules.DCloudUniOpenDocument.UniOpenDocumentHookProxy': ['uni-openDocument'],
   'uts.sdk.modules.DCloudUniBarcodeScanning.AppHookProxy': ['uni-scanCode', 'uni-barcode-scanning'],
@@ -51,6 +51,13 @@ const registrationModules: Readonly<Record<string, readonly string[]>> = {
 
 /** Parse only the SDK's concatenated single-quoted constants; never evaluate Gradle code. */
 export function filterRuntimeRegistrations(gradle: string, declared: Record<string, unknown>) {
+  const enabled = new Set(Object.keys(declared));
+  for (const name of ['uni-payment', 'uni-location']) {
+    const options = declared[name];
+    if (options && typeof options === 'object') {
+      for (const provider of Object.keys(options)) enabled.add(name + '-' + provider);
+    }
+  }
   const retained: Record<string, string[]> = {};
   for (const [field, type, expected] of [
     ['UTSEasyCom', 'String', 2], ['UTSRegisterComponents', 'String', 1],
@@ -70,7 +77,7 @@ export function filterRuntimeRegistrations(gradle: string, declared: Record<stri
         const className = typeof entry === 'string' ? entry : entry !== null && typeof entry === 'object' && 'class' in entry ? entry.class : undefined;
         if (typeof className !== 'string' || !Object.hasOwn(registrationModules, className)) throw new Error('Unknown SDK runtime registration: ' + String(className));
         const rule = registrationModules[className]!;
-        if (rule.length && !rule.some(name => Object.hasOwn(declared, name))) continue;
+        if (rule.length && !rule.some(name => enabled.has(name))) continue;
         if (entries.has(className) && JSON.stringify(entries.get(className)) !== JSON.stringify(entry)) throw new Error('Conflicting SDK runtime registration: ' + className);
         entries.set(className, entry as string | Record<string, unknown>);
       }

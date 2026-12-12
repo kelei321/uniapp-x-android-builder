@@ -24,7 +24,7 @@ type GradleOptions = {
   timeoutMs?: number;
   debugBase?: boolean;
   rebuild?: boolean;
-  business?: { output: string; applicationId: string; iconRoot: string };
+  business?: { output: string; applicationId: string; iconRoot: string; sourceModules?: Record<string, unknown> };
   optimizationConfig?: string;
   buildType?: 'debug' | 'release';
   signing?: { keystore: string; keyAlias: string };
@@ -216,6 +216,7 @@ export function buildAndroidOffline(options: GradleOptions, registry: SdkVerifie
     output: requireDirectory(options.business.output, 'business Android output'),
     iconRoot: requireDirectory(options.business.iconRoot, 'business icon root'),
     applicationId: options.business.applicationId,
+    sourceModules: options.business.sourceModules,
   } : undefined;
   if (businessInputs) {
     for (const input of [businessInputs.output, businessInputs.iconRoot]) {

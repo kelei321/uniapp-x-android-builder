@@ -2,6 +2,7 @@ import { closeSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, un
 import { homedir } from 'node:os';
 import { isAbsolute, join, resolve } from 'node:path';
 import { readBuildConfig } from './build.js';
+import { checkRevision, writeProfile } from './profile-editor.js';
 
 type Profile = { name: string; config: string };
 type Registry = { current: string | null; profiles: Profile[] };
@@ -96,17 +97,34 @@ export class ProfileRegistry {
     });
   }
 
-  use(name: string) {
+  use(name: string, revision?: string) {
     return this.update(state => {
-      const summary = describe(find(state, name));
+      const profile = find(state, name);
+      if (revision !== undefined) checkRevision(profile.config, revision);
+      const summary = describe(profile);
       state.current = name;
       return summary;
     });
   }
 
-  remove(name: string) {
+  save(name: string, draft: unknown, revision?: string) {
+    if (!validName(name)) throw new Error('配置名称须以文字或数字开头，最多 64 个字符，可包含点、短横线和下划线。');
+    return this.update(state => {
+      const existing = state.profiles.find(item => item.name === name);
+      if (existing && !revision) throw new Error('已存在同名配置，请更换名称。');
+      if (!existing && revision) throw new Error('配置已被移除，请刷新。');
+      const prior = existing && checkRevision(existing.config, revision!);
+      const config = writeProfile(this.root, draft, prior?.optimizationConfig);
+      if (existing) existing.config = config;
+      else state.profiles.push({ name, config });
+      return { saved: name };
+    });
+  }
+
+  remove(name: string, revision?: string) {
     return this.update(state => {
       const profile = find(state, name);
+      if (revision !== undefined) checkRevision(profile.config, revision);
       state.profiles.splice(state.profiles.indexOf(profile), 1);
       if (state.current === name) state.current = null;
       return { removed: name, current: state.current };
