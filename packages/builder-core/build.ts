@@ -26,13 +26,17 @@ export function readBuildConfig(file: string): BuildConfig {
   let raw;
   try { raw = readObject(path); }
   catch { throw new Error('Invalid build config JSONC object'); }
+  return parseBuildConfig(raw, dirname(path));
+}
+
+export function parseBuildConfig(raw: Record<string, unknown>, directory: string): BuildConfig {
   const fields = ['project', 'hbuilderx', 'androidSdk', 'javaHome', 'workspace', 'sdkVersion', 'applicationId', 'buildType', 'gradleUserHome', 'optimizationConfig', 'signing'];
   for (const key of Object.keys(raw)) if (!fields.includes(key)) throw new Error('Unsupported build config field: ' + key);
   function string(value: unknown, label: string): string {
     if (typeof value !== 'string' || !value.trim() || /[\x00-\x1f]/.test(value)) throw new Error('Invalid build config ' + label);
     return value;
   }
-  const localPath = (value: unknown, label: string) => resolve(dirname(path), string(value, label));
+  const localPath = (value: unknown, label: string) => resolve(directory, string(value, label));
   const buildType = raw.buildType ?? 'debug';
   if (buildType !== 'debug' && buildType !== 'release') throw new Error('Invalid build config buildType; expected debug or release');
   if (raw.sdkVersion !== '4.87') throw new Error('Build config sdkVersion must be 4.87');
@@ -84,18 +88,23 @@ export function buildBase(configFile: string, services: BuildServices = {}) {
   return runBuild({ ...config, buildType: 'debug', signing: undefined }, services, true);
 }
 
-function runBuild(config: BuildConfig, services: BuildServices, debugBase: boolean): BuildReport {
-  const registry = new SdkRegistry();
-  const redact = signingRedactor();
+export function buildWorkspace(config: BuildConfig, sdkRoot: string) {
   // Check the destination before creating anything, including aliases through existing parents.
   const root = join(realpathSync(dirname(config.workspace)), basename(config.workspace));
   if (existsSync(root) && (!lstatSync(root).isDirectory() || lstatSync(root).isSymbolicLink())) throw new Error('Unsafe build workspace');
-  const forbidden = [config.project, config.hbuilderx, config.androidSdk, config.javaHome, registry.root,
+  const forbidden = [config.project, config.hbuilderx, config.androidSdk, config.javaHome, sdkRoot,
     config.gradleUserHome ?? process.env.GRADLE_USER_HOME ?? join(homedir(), '.gradle')];
   for (const path of forbidden) {
     const actual = existsSync(path) ? realpathSync(path) : resolve(path);
     if (within(actual, root) || within(root, actual)) throw new Error('Build workspace must be separate from project, SDK and toolchain');
   }
+  return root;
+}
+
+function runBuild(config: BuildConfig, services: BuildServices, debugBase: boolean): BuildReport {
+  const registry = new SdkRegistry();
+  const redact = signingRedactor();
+  const root = buildWorkspace(config, registry.root);
   mkdirSync(root, { recursive: true });
   const workspace = mkdtempSync(join(root, debugBase ? 'p10-' : 'p9-'));
   const reports = join(workspace, 'reports'), artifacts = join(workspace, 'artifacts');

@@ -1,0 +1,376 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+:root { color-scheme:light; --bg:#f8faf9; --surface:#fff; --ink:#182b2a; --muted:#596e6c; --line:#d6dfdc; --green:#08755d; --tint:#e1f3eb; --danger:#aa341b }
+@media(prefers-color-scheme:dark) {
+  :root { color-scheme:dark; --bg:#191f24; --surface:#242d32; --ink:#f1f6f5; --muted:#aec1bd; --line:#404b51; --green:#68d5b5; --tint:#163e36; --danger:#ff9e85 }
+}
+* { box-sizing:border-box }
+body { margin:auto; padding:18px; max-width:560px; background:var(--bg); color:var(--ink); font:14px/1.55 "Microsoft YaHei UI",sans-serif }
+header, .row, .actions { display:flex; align-items:center; gap:10px }
+header { margin-bottom:22px }
+svg { width:28px; height:28px; color:var(--green); flex:none }
+h1,h2,p { margin:0 }
+h1 { font-size:17px; flex:1 }
+h2,label { font-weight:600; font-size:14px }
+button,select { color:inherit; font:inherit; min-height:36px; border:1px solid var(--line); background:var(--surface); border-radius:6px; padding:6px 10px; cursor:pointer }
+button:hover:not(:disabled),select:hover:not(:disabled) { border-color:var(--green) }
+:focus-visible { outline:2px solid var(--green); outline-offset:2px }
+:disabled { opacity:.55; cursor:default }
+select { width:100%; margin:7px 0 12px }
+dl { margin:0 0 19px; display:grid; grid-template-columns:auto 1fr; gap:8px 14px; font-size:13px }
+dt { color:var(--muted) }
+dd { margin:0; overflow-wrap:anywhere; font-family:Consolas,"Microsoft YaHei UI",monospace }
+.actions { margin:4px 0 22px; flex-wrap:wrap }
+#save,#edit { flex:1; min-width:116px; background:#08755d; color:white; font-weight:600; border-color:transparent }
+#edit:hover:not(:disabled),#save:hover:not(:disabled) { background:#075f4b }
+#refresh,.plain { border:none; background:none; color:var(--green); padding:4px }
+.row label:first-child { margin-right:auto }
+#editor .row { gap:6px }
+#editor h1 { overflow-wrap:anywhere }
+#editor fieldset { border:none; margin:0; padding:0; min-width:0 }
+#editor input[type=text] { width:100%; min-width:0; font:inherit; color:inherit; background:var(--surface); border:1px solid var(--line); border-radius:6px; padding:7px 9px }
+#editor .row input:not(:focus) { direction:rtl; text-align:left; text-overflow:ellipsis }
+#editor input[type=checkbox] { accent-color:#08755d; width:16px; height:16px; margin:0 }
+#editor label { display:block; margin:12px 0 5px }
+#editor select { margin:0 }
+#editor .choice { display:flex; align-items:center; gap:7px; font-weight:400; margin:0 }
+#archList { display:grid; grid-template-columns:repeat(auto-fit,minmax(118px,1fr)); gap:8px; margin:12px 0 }
+#archList label { padding:8px; border:1px solid var(--line); background:var(--surface); border-radius:6px; font:13px Consolas,monospace }
+#tabs { margin:12px 0; display:flex; border-bottom:1px solid var(--line) }
+#tabs button { flex:auto; padding:4px; border:0; background:none; color:var(--muted); border-radius:0; border-bottom:2px solid transparent }
+#tabs button[aria-pressed=true] { color:var(--green); border-color:var(--green); font-weight:600 }
+.hint { color:var(--muted); margin:8px 0; font-size:13px; overflow-wrap:anywhere }
+#editError,#remove { color:var(--danger); overflow-wrap:anywhere }
+#editor .actions { margin:16px 0 8px }
+#remove { margin-top:10px }
+#deleteBox { border-top:1px solid var(--line); margin-top:16px; padding-top:12px }
+#confirmRemove { color:var(--danger) }
+
+section { border-top:1px solid var(--line); padding-top:16px; margin-top:16px }
+#summary { overflow-wrap:anywhere }
+#summary h2 { font-size:16px }
+#summary dl { margin-top:16px }
+#notice { margin:10px 0; border-radius:6px; padding:10px 12px; background:var(--tint); color:var(--green); font-size:13px; overflow-wrap:anywhere }
+#notice:empty { display:none }
+#notice.error { color:var(--danger); background:var(--surface); border-left:3px solid var(--danger) }
+#editError:not(:empty) { padding:10px 0 }
+#editor .row button { white-space:nowrap }
+#dashboard select { margin-top:3px }
+#dashboard .actions { margin-bottom:12px }
+button:not(:disabled):hover { background:var(--tint) }
+#new { font-weight:600 }
+[hidden] { display:none!important }
+@media(max-width:310px) {
+  body { padding:12px }
+  header { gap:6px }
+  h1 { font-size:15px }
+  header svg { width:22px }
+  #refresh { font-size:12px }
+  .actions { gap:6px }
+}
+@media(max-width:240px) { header svg { display:none } .actions button { width:100% } }
+</style>
+</head>
+<body>
+<main id="dashboard">
+<header>
+<svg viewBox="0 0 28 28" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+<path d="M3 6h4m6 0h12M3 14h13m6 0h3M3 22h7m6 0h9"/><circle cx="10" cy="6" r="3"/><circle cx="19" cy="14" r="3"/><circle cx="13" cy="22" r="3"/></svg>
+<h1>Android 配置管理</h1><button class="plain" id="refresh">刷新</button>
+</header>
+<div class="row"><label for="profiles">项目配置</label><button class="plain" id="new">＋ 新建</button></div>
+<select id="profiles" disabled></select>
+<div id="summary" hidden>
+<section>
+<h2 id="app"></h2>
+<p id="projectPath" class="hint"></p>
+<dl>
+<dt>应用类型</dt><dd id="kind"></dd>
+<dt>正式证书</dt><dd id="certificate"></dd>
+<dt>架构</dt><dd id="abi"></dd>
+<dt>R8 缩减</dt><dd id="r8"></dd>
+</dl>
+<div class="actions"><button id="edit">编辑配置</button><button id="use">设为默认</button></div>
+</section>
+</div>
+<p id="notice" role="status"></p>
+<p class="hint" id="tip">保存后，请在「Android 本地打包」刷新配置。</p>
+</main>
+<div id="editor" hidden>
+<fieldset id="fields">
+<div class="row"><h1 id="editTitle">新建配置</h1><button id="cancel" class="plain">取消</button></div>
+<nav id="tabs" aria-label="配置分组">
+<button data-tab="general">项目</button><button data-tab="packaging">签名与架构</button><button data-tab="tools">工具链</button>
+</nav>
+<div id="general">
+<label for="profileName">配置名称</label><input id="profileName" type="text" maxlength="64" placeholder="例如 shop-release">
+<label for="project">项目目录</label><div class="row"><input type="text" id="project" placeholder="包含 manifest.json 的目录"><button data-pick="project">选择</button></div>
+<label for="applicationId">Android 包名</label><input type="text" id="applicationId" placeholder="com.example.shop" spellcheck="false">
+<label for="buildType">应用类型</label><select id="buildType"><option value="debug">调试应用 · Debug</option><option value="release">正式应用 · Release</option></select>
+<label for="workspace">构建目录</label><div class="row"><input type="text" id="workspace" placeholder="项目外的独立目录"><button data-pick="workspace">选择</button></div>
+<p class="hint">保存为本地配置副本，原配置文件不变。</p>
+</div>
+<div id="packaging" hidden>
+<label for="signature">正式签名</label>
+<select id="signature"><option value="file">使用本地证书</option><option value="env">使用环境变量</option></select>
+<div id="identity">
+<div id="reuse"><label for="certificates">复用其他配置的证书</label><select id="certificates"></select></div>
+<label for="keystore">密钥库文件</label><div class="row"><input type="text" id="keystore" placeholder=".jks / .keystore / .p12"><button data-pick="keystore">选择</button></div>
+<label for="keyAlias">密钥别名</label><input type="text" id="keyAlias" spellcheck="false">
+</div>
+<p class="hint" id="signHint"></p>
+<section>
+<label class="choice"><input type="checkbox" id="autoAbi">架构跟随项目配置</label>
+<div id="archList">
+<label class="choice"><input type="checkbox" value="arm64-v8a">arm64-v8a</label>
+<label class="choice"><input type="checkbox" value="armeabi-v7a">armeabi-v7a</label>
+<label class="choice"><input type="checkbox" value="x86_64">x86_64</label>
+<label class="choice"><input type="checkbox" value="x86">x86</label>
+</div>
+<label for="shrink">R8 代码与资源缩减</label>
+<select id="shrink"><option value="auto">默认 · Release 开启</option><option value="on">开启</option><option value="off">关闭</option></select>
+<p class="hint" id="r8Hint"></p>
+</section>
+</div>
+<div id="tools" hidden>
+<p class="hint">使用本机可信的 4.87 VDOM 工具链。</p>
+<label for="hbuilderx">HBuilderX 4.87</label><div class="row"><input type="text" id="hbuilderx"><button data-pick="hbuilderx">选择</button></div>
+<label for="androidSdk">Android SDK</label><div class="row"><input type="text" id="androidSdk"><button data-pick="androidSdk">选择</button></div>
+<label for="javaHome">JDK 17</label><div class="row"><input type="text" id="javaHome"><button data-pick="javaHome">选择</button></div>
+<label for="gradleUserHome">Gradle 缓存目录（可选）</label><div class="row"><input type="text" id="gradleUserHome" placeholder="默认用户缓存"><button data-pick="gradleUserHome">选择</button></div>
+</div>
+<p id="editError" role="alert"></p>
+<div class="actions"><button id="save">保存配置</button></div>
+<button id="remove" class="plain">移除配置</button>
+<div id="deleteBox" hidden><p class="hint" id="confirmText"></p><div class="row"><button id="keep">取消</button><button id="confirmRemove">确认移除</button></div></div>
+</fieldset>
+</div>
+<script>
+(() => {
+const $ = id => document.getElementById(id)
+let action, editing, preferred, picking, bridge, loading, current, profiles = []
+function selected() {
+  return profiles.find(p => p.name === $('profiles').value)
+}
+function status(text, error=false) {
+  $('notice').textContent = text
+  $('notice').className = error ? 'error' : ''
+}
+function busy(value) {
+  for (const id of ['new','refresh','edit','fields']) $(id).disabled = value
+  $('profiles').disabled = value || !profiles.length
+  $('use').disabled = value || current === $('profiles').value
+}
+function request(kind, data={}) {
+  action = kind
+  busy(true)
+  if (kind === 'list') {
+    loading = setTimeout(() => {
+      busy(false)
+      status('读取配置超时，请点击刷新。',true)
+    },15000)
+  }
+  bridge.postMessage({action:kind,...data})
+}
+function showSummary() {
+  const item = selected()
+  $('summary').hidden = !item || !!item.unavailable
+  if (!item) return status('暂无项目配置，点击「新建」添加。')
+  if (item.unavailable) return status('配置不可用，请检查本机配置文件。',true)
+  $('app').textContent = item.applicationId
+  $('projectPath').textContent = item.project
+  $('kind').textContent = item.buildType === 'release' ? 'Release' : 'Debug'
+  $('certificate').textContent = item.certificate || '环境变量'
+  $('abi').textContent = item.abiFilters ? item.abiFilters.join('、') : '跟随项目配置'
+  $('r8').textContent = (item.minify === undefined ? item.buildType === 'release' : item.minify) ? '开启' : '关闭'
+  $('use').textContent = item.name === current ? '当前默认' : '设为默认'
+  $('use').disabled = item.name === current
+  status('')
+}
+const paths = ['project','workspace','hbuilderx','androidSdk','javaHome','gradleUserHome']
+function tab(id) {
+  for (const button of document.querySelectorAll('[data-tab]')) {
+    const selected = button.dataset.tab === id
+    button.setAttribute('aria-pressed',String(selected))
+    $(button.dataset.tab).hidden = !selected
+  }
+}
+function editorRequest(kind, data={}) {
+  $('editError').textContent = ''
+  request(kind,{name:selected() && !selected().unavailable ? selected().name : undefined,...data})
+}
+function syncSigning() {
+  const file = $('signature').value === 'file'
+  $('identity').hidden = !file
+  $('signHint').textContent = $('buildType').value === 'debug' ? '调试应用和基座使用 Debug 签名。' :
+    file ? '密码仅在正式打包时按需询问，不写入配置。' : '启动 HBuilderX 前请设置密钥库路径和别名环境变量。'
+}
+function syncAbi() {
+  for (const input of document.querySelectorAll('#archList input')) input.disabled = $('autoAbi').checked
+}
+function openEditor(data) {
+  editing = data
+  const config = data.config
+  const existing = !!data.revision
+  $('dashboard').hidden = true
+  $('editor').hidden = false
+  $('editTitle').textContent = existing ? $('profiles').value : '新建配置'
+  $('profileName').value = existing ? $('profiles').value : ''
+  $('profileName').readOnly = existing
+  $('remove').hidden = !existing
+  $('deleteBox').hidden = true
+  for (const id of [...paths,'applicationId','buildType']) $(id).value = config[id] || ''
+  $('signature').value = config.signing || !existing ? 'file' : 'env'
+  const certificates = $('certificates')
+  certificates.textContent = ''
+  certificates.add(new Option('选择配置以填入路径和别名',''))
+  for (const p of profiles) {
+    if (p.certificate && p.name !== $('profileName').value) certificates.add(new Option(p.name + ' · ' + p.certificate,p.name))
+  }
+  $('reuse').hidden = certificates.options.length === 1
+  $('keystore').value = config.signing ? config.signing.keystore : ''
+  $('keyAlias').value = config.signing ? config.signing.keyAlias : ''
+  $('autoAbi').checked = !data.abiFilters
+  for (const input of document.querySelectorAll('#archList input')) {
+    input.checked = (data.abiFilters || ['arm64-v8a']).includes(input.value)
+  }
+  $('shrink').value = data.minify === undefined ? 'auto' : data.minify ? 'on' : 'off'
+  $('shrink').disabled = !!data.requiresR8
+  $('r8Hint').textContent = data.requiresR8 ? '当前依赖裁剪规则要求开启 R8。' : ''
+  syncSigning()
+  syncAbi()
+  tab('general')
+  $('editor').onclick = event => {
+    const {pick,tab:section} = event.target.dataset
+    if (section) tab(section)
+    if (pick) {
+      picking = pick
+      editorRequest('browse',{field:pick})
+    }
+  }
+  window.scrollTo(0,0)
+}
+function closeEditor() {
+  editing = undefined
+  $('editor').hidden = true
+  $('dashboard').hidden = false
+  window.scrollTo(0,0)
+}
+function invalid(section, id, text) {
+  tab(section)
+  $('editError').textContent = text
+  $(id).focus()
+}
+function saveEditor() {
+  const name = $('profileName').value.trim()
+  if (!name) return invalid('general','profileName','请填写配置名称。')
+  const config = {applicationId:$('applicationId').value.trim(),buildType:$('buildType').value,sdkVersion:'4.87'}
+  if (!/^[A-Za-z][\w]*(?:\.[A-Za-z][\w]*)+$/.test(config.applicationId)) return invalid('general','applicationId','请填写有效的 Android 包名，例如 com.example.shop。')
+  for (const id of paths) {
+    const path = $(id).value.trim()
+    if (path) config[id] = path
+    else if (id !== 'gradleUserHome') return invalid(id === 'project' || id === 'workspace' ? 'general' : 'tools',id,'请选择' + $(id).labels[0].textContent + '。')
+  }
+  if ($('signature').value === 'file') {
+    const keystore = $('keystore').value.trim(), keyAlias = $('keyAlias').value
+    if (keystore || keyAlias || config.buildType === 'release') {
+      if (!keystore || !keyAlias.trim()) return invalid('packaging',keystore ? 'keyAlias' : 'keystore','请选择证书并填写密钥别名，或切换为环境变量。')
+      config.signing = {keystore,keyAlias}
+    }
+  }
+  const draft = {config}
+  if (!$('autoAbi').checked) {
+    draft.abiFilters = Array.from(document.querySelectorAll('#archList input:checked'),input=>input.value)
+    if (!draft.abiFilters.length) return invalid('packaging','autoAbi','至少选择一个架构，或跟随项目配置。')
+  }
+  if ($('shrink').value !== 'auto') draft.minify = $('shrink').value === 'on'
+  editorRequest('save',{name,draft,revision:editing.revision})
+}
+
+function receive(msg) {
+  clearTimeout(loading)
+  busy(false)
+  if (msg.error) {
+    if (!editing) return status(msg.error,true)
+    $('editError').textContent = msg.error
+    return
+  }
+  const result = msg.result
+  if (action === 'list') {
+    current = result.current
+    profiles = result.profiles
+    const select = $('profiles')
+    select.textContent = ''
+    if (!profiles.length) select.add(new Option('暂无配置',''))
+    for (const p of profiles) select.add(new Option(p.name + (p.unavailable ? '（不可用）' : p.name === current ? '（默认）' : ''),p.name))
+    const choice = profiles.find(p=>p.name === preferred) || profiles.find(p=>p.name === current) || profiles.find(p=>!p.unavailable)
+    if (choice) select.value = choice.name
+    preferred = undefined
+    busy(false)
+    showSummary()
+    if (feedback) status(feedback)
+    feedback = ''
+  } else if (action === 'edit' || action === 'new') openEditor(result)
+  else if (action === 'browse') {
+    if (result.path) $(picking).value = result.path
+  } else if (action === 'certificate') {
+    $('keystore').value = result.signing.keystore
+    $('keyAlias').value = result.signing.keyAlias
+    $('certificates').value = ''
+  } else {
+    preferred = result.saved || result.current
+    feedback = result.saved ? '已保存「' + result.saved + '」。' : result.removed ? '已移除「' + result.removed + '」的登记。' : '已设为默认配置。'
+    closeEditor()
+    request('list')
+  }
+}
+let feedback = ''
+// HBuilderX 4.87 injects the bridge after the inline script has already run.
+function connect() {
+  busy(true)
+  status('正在连接 HBuilderX…')
+  const deadline = Date.now() + 10000
+  function ready() {
+    const api = window.hbuilderx
+    if (api && typeof api.onDidReceiveMessage === 'function' && typeof api.postMessage === 'function') {
+      bridge = api
+      bridge.onDidReceiveMessage(receive)
+      return request('list')
+    }
+    if (Date.now() < deadline) return setTimeout(ready,50)
+    $('refresh').disabled = false
+    status('未连接到 HBuilderX，请点击「刷新配置」重试。',true)
+  }
+  ready()
+}
+$('refresh').onclick = () => bridge ? request('list') : connect()
+$('profiles').onchange = showSummary
+$('new').onclick = () => editorRequest('new')
+$('edit').onclick = () => editorRequest('edit')
+$('cancel').onclick = closeEditor
+$('signature').onchange = $('buildType').onchange = syncSigning
+$('certificates').onchange = () => {
+  const source = profiles.find(p=>p.name === $('certificates').value)
+  if (source) editorRequest('certificate',{name:source.name,revision:source.revision})
+}
+$('fields').oninput = () => { $('editError').textContent = '' }
+$('autoAbi').onchange = syncAbi
+$('save').onclick = saveEditor
+$('remove').onclick = () => {
+  $('remove').hidden = true
+  $('deleteBox').hidden = false
+  $('confirmText').textContent = '移除「' + $('profiles').value + '」的登记？项目、证书和配置文件将保留。'
+}
+$('keep').onclick = () => { $('deleteBox').hidden = true; $('remove').hidden = false }
+$('confirmRemove').onclick = () => editorRequest('remove',{revision:editing.revision})
+
+$('use').onclick = () => request('use',{name:selected().name,revision:selected().revision})
+connect()
+})()
+</script>
+</body>
+</html>
