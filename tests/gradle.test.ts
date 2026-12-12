@@ -213,6 +213,13 @@ function businessFixture() {
 }
 
 describe('P5 business offline build integration', () => {
+  it('overrides Gradle user cache defaults for an explicit full build', () => {
+    const f = businessFixture(), seen: string[] = [];
+    const result = buildAndroidOffline({ sdkVersion: '4.87', androidSdk: f.android, javaHome: f.java, workspace: f.workspace,
+      gradleUserHome: f.gradleHome, platform: 'win32', business: f.business, rebuild: true }, f.registry, runner({}, seen));
+    expect(seen[2]).toContain('--no-build-cache');
+    expect(result.taskCache).toEqual({ enabled: false, restored: [] });
+  });
   it('applies P6 only when an explicit optimization config is supplied', () => {
     const f = businessFixture();
     const config = join(f.root, 'optimization.json');
@@ -315,6 +322,30 @@ function releaseRunner(applicationId: string, seen: SeenReleaseCall[] = [], opti
 }
 
 describe('P7 Release build and signing', () => {
+  it.each(['FROM-CACHE', 'SKIPPED'])('distinguishes restored Release tasks from skipped tasks: %s', outcome => {
+    const f = releaseFixture(true), calls: SeenReleaseCall[] = [];
+    const delegate = releaseRunner('example.business', calls);
+    const cached: GradleRunner = (...args) => {
+      const result = delegate(...args);
+      if (args[1].includes(':app:assembleRelease')) {
+        expect(args[1]).toContain('--build-cache');
+        result.stdout = Buffer.from(result.stdout.toString().replace(/^(> Task .+)$/gm, '$1 ' + outcome));
+      }
+      return result;
+    };
+    const build = () => buildAndroidOffline({ sdkVersion: '4.87', androidSdk: f.android, javaHome: f.java, workspace: f.workspace,
+      gradleUserHome: f.gradleHome, platform: 'win32', buildType: 'release', business: f.business }, f.registry, cached);
+    if (outcome === 'SKIPPED') {
+      expect(build).toThrow('R8/resource shrinking execution evidence');
+      expect(calls.some(call => call.args.includes('sign'))).toBe(false);
+    } else {
+      const result = build();
+      expect(result).toMatchObject({ r8Executed: false, validationPassed: true,
+        taskCache: { enabled: true, restored: [':app:minifyReleaseWithR8', ':app:shrinkReleaseRes'] } });
+      expect(calls.some(call => call.args.includes('sign'))).toBe(true);
+      expect(calls.some(call => call.args.includes('verify'))).toBe(true);
+    }
+  });
   it('uses profile-provided signing identity while passwords remain in the environment', () => {
     const f = releaseFixture(), seen: SeenReleaseCall[] = [];
     vi.stubEnv('UXBUILDER_ANDROID_KEYSTORE', undefined); vi.stubEnv('UXBUILDER_ANDROID_KEY_ALIAS', undefined);

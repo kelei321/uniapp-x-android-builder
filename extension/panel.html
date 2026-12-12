@@ -25,6 +25,8 @@ dl { margin:0 0 19px; display:grid; grid-template-columns:auto 1fr; gap:8px 14px
 dt { color:var(--muted) }
 dd { margin:0; overflow-wrap:anywhere; font-family:Consolas,"Microsoft YaHei UI",monospace }
 .actions { margin:4px 0 22px; flex-wrap:wrap }
+.rebuild { display:flex; align-items:center; gap:7px; margin:0 0 14px; font-size:13px; font-weight:400; cursor:pointer }
+.rebuild input { margin:0; width:16px; height:16px; accent-color:#08755d }
 #start { flex:1; min-width:116px; background:#08755d; color:white; font-weight:600; border-color:transparent }
 #start:hover:not(:disabled) { background:#075f4b }
 #refresh,.links button { border:none; background:none; color:var(--green); padding:4px }
@@ -64,6 +66,7 @@ li small { display:block; color:var(--muted); font-size:12px; padding-left:19px 
 <dl><dt>包名</dt><dd id="app"></dd><dt>版本</dt><dd id="version"></dd><dt>SDK</dt><dd id="sdk"></dd><dt>架构</dt><dd id="abi"></dd><dt>R8 缩减</dt><dd id="r8"></dd></dl>
 <label for="mode">构建目标</label>
 <select id="mode"><option value="base">自定义调试基座</option><option value="build">APK</option></select>
+<label class="rebuild"><input id="rebuild" type="checkbox">本次完整构建（不读取构建缓存）</label>
 <div class="actions"><button id="check">环境检测</button><button id="start">生成基座</button></div>
 </div>
 <section>
@@ -82,7 +85,7 @@ function status(text, error=false) {
   $('status').className = error ? 'error' : ''
 }
 function busy(value) {
-  for (const id of ['profiles','refresh','check','mode','start']) $(id).disabled = value
+  for (const id of ['profiles','refresh','check','mode','start','rebuild']) $(id).disabled = value
   if (!value) $('profiles').disabled = !$('profiles').options.length
 }
 function clearRun() {
@@ -110,7 +113,7 @@ function request(kind) {
     },15000)
   }
   bridge.postMessage({action:kind, name:$('profiles').value, project:info && info.project,
-    applicationId:info && info.applicationId, buildType:info && info.buildType})
+    applicationId:info && info.applicationId, buildType:info && info.buildType,rebuild:$('rebuild').checked})
 }
 function target() {
   const base = $('mode').value === 'base'
@@ -176,6 +179,7 @@ function receive(msg) {
   }
   if (action === 'describe') {
     info = result
+    $('rebuild').checked = false
     $('profiles').title = info.project
     $('settings').hidden = false
     $('app').textContent = info.applicationId
@@ -188,7 +192,23 @@ function receive(msg) {
   }
   if (action === 'check') return status(result.summary)
   $('elapsed').textContent = ((Date.now()-started)/1000).toFixed(1) + ' s'
-  result.stages.forEach((stage,i) => $('events').children[i].append(' · ' + (stage.durationMs/1000).toFixed(1) + ' s'))
+  $('rebuild').checked = false
+  result.stages.forEach((stage,i) => {
+    const item = $('events').children[i]
+    if (stage.name === 'compile' && result.exportStatus === 'hit') item.textContent = '复用已校验的 Android 导出'
+    item.append(' · ' + (stage.durationMs/1000).toFixed(1) + ' s')
+    const details = []
+    if (stage.name === 'compile') {
+      if (result.exportStatus === 'invalid') details.push('上次导出不可用，已重新编译')
+      if (result.cacheWarning) details.push('未能更新导出缓存索引')
+    }
+    if (stage.name === 'gradle' && result.gradleCacheHits) details.push('从缓存恢复 ' + result.gradleCacheHits + ' 个任务')
+    for (const text of details) {
+      const detail = document.createElement('small')
+      detail.textContent = text
+      item.appendChild(detail)
+    }
+  })
   status(result.apk.split(/[\\/]/).pop() + ' · ' + (result.size/1048576).toFixed(2) + ' MiB' + (result.validated ? ' · 校验通过' : ''))
   $('logs').textContent = '查看构建报告'
   $('output').hidden = false
