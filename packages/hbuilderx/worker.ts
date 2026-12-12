@@ -12,7 +12,7 @@ import { baseReceipt, installBase } from '../builder-core/base-install.js';
 import { DeviceSelectionError, installApp, listDevices, type AppArtifact } from '../builder-core/devices.js';
 
 type Request = { action: string; name?: string; project?: string; applicationId?: string; buildType?: string;
-  serial?: string; artifact?: AppArtifact };
+  rebuild?: boolean; serial?: string; artifact?: AppArtifact };
 type Send = (message: Record<string, unknown>) => void;
 
 export function perform(request: Request, send: Send) {
@@ -51,11 +51,12 @@ export function perform(request: Request, send: Send) {
   }
   if (request.action !== 'base' && request.action !== 'build') throw new Error('未知构建操作');
   const build = request.action === 'base' ? buildBase : buildProject;
-  const report = build(file, { onStage: (stage, workspace) => send({ stage, workspace }) });
+  const report = build(file, { rebuild: request.rebuild === true, onStage: (stage, workspace) => send({ stage, workspace }) });
   return { apk: report.apkPath, size: report.apkSize, report: join(report.workspace, 'reports/build-report.json'),
     artifact: request.action === 'build' && report.apkPath && report.apkSha256
       ? { project, applicationId, apk: report.apkPath, apkSha256: report.apkSha256 } : undefined,
-    stages: report.stages, validated: report.validationPassed };
+    stages: report.stages, validated: report.validationPassed, exportStatus: report.exportCache?.status,
+    gradleCacheHits: report.gradleCacheHits, cacheWarning: report.cacheWarning };
 }
 
 if (process.send && process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {

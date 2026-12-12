@@ -4,7 +4,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'nod
 import { debugOptimization, debugServer } from './debug-base.js';
 import { recordBase } from './base-install.js';
 import { sourceModules } from './native-modules.js';
-import { compileProject } from './compiler.js';
+import { compileProject, recordExport } from './compiler.js';
 import { buildAndroidOffline, preflightAndroidBuild } from './gradle.js';
 import { findAndroidTools } from './apk-validation.js';
 import { asObject, readObject } from './jsonc.js';
@@ -71,9 +71,13 @@ type BuildReport = {
   compileReport?: string; gradleReport?: string; businessAssemblyReport?: string; apkValidationReport?: string;
   apkPath?: string; apkSize?: number; apkSha256?: string; mappingPath?: string;
   validationPassed: boolean; businessVerified: false; failedStage?: string; failure?: string;
+  exportCache?: ReturnType<typeof compileProject>['cache'];
+  gradleCacheHits?: number;
+  cacheWarning?: string;
 };
 
 type BuildServices = Partial<{
+  rebuild: boolean;
   onStage: (name: string, workspace: string) => void;
   compile: typeof compileProject;
   build: typeof buildAndroidOffline;
@@ -163,24 +167,27 @@ function runBuild(config: BuildConfig, services: BuildServices, debugBase: boole
     const compileRoot = join(workspace, 'compile');
     mkdirSync(compileRoot);
     const compiled = step('compile', () => {
-      const result = (services.compile ?? compileProject)({ project: config.project, hbuilderx: config.hbuilderx, workspace: compileRoot });
+      const result = (services.compile ?? compileProject)({ project: config.project, hbuilderx: config.hbuilderx,
+        workspace: compileRoot, cacheRoot: root, rebuild: services.rebuild });
       const copy = resolve(result.output, '../../..');
       if (!result.passed || !within(compileRoot, result.workspace) || !within(result.workspace, copy) ||
           result.output !== join(copy, 'unpackage/resources/app-android')) throw new Error('Compiler did not return this run\'s isolated Android output');
       return result;
     });
     report.compileReport = join(compiled.workspace, 'reports/acceptance-report.json');
+    report.exportCache = compiled.cache;
     const iconRoot = resolve(compiled.output, '../../..');
     report.versionCode = compiled.artifacts.versionCode; report.versionName = compiled.artifacts.versionName;
     const gradleRoot = join(workspace, 'gradle');
     mkdirSync(gradleRoot);
     const built = step('gradle', () => (services.build ?? buildAndroidOffline)({
-      debugBase, sdkVersion: config.sdkVersion, androidSdk: config.androidSdk, javaHome: config.javaHome, workspace: gradleRoot,
+      debugBase, rebuild: services.rebuild, sdkVersion: config.sdkVersion, androidSdk: config.androidSdk, javaHome: config.javaHome, workspace: gradleRoot,
       gradleUserHome: config.gradleUserHome, buildType: config.buildType, optimizationConfig: config.optimizationConfig, signing: config.signing,
       business: { output: compiled.output, applicationId: config.applicationId, iconRoot,
         sourceModules: sourceModules(iconRoot, compiled.artifacts.appId) },
     }, registry));
     report.gradleReport = join(built.workspace, 'reports/gradle-build-report.json');
+    report.gradleCacheHits = built.taskCache?.restored.length;
     step('artifacts', () => {
       if (!built.passed || built.buildKind !== 'business' || built.buildType !== config.buildType || built.applicationId !== config.applicationId ||
           built.versionCode !== report.versionCode || built.versionName !== report.versionName || !within(gradleRoot, built.workspace) ||
@@ -199,6 +206,12 @@ function runBuild(config: BuildConfig, services: BuildServices, debugBase: boole
     if (debugBase) step('register-base', () => recordBase(config, workspace, iconRoot, report.apkSha256!, built.baseOptimization!));
     report.passed = true;
     saveReport();
+    try {
+      recordExport(workspace, compiled);
+    } catch {
+      report.cacheWarning = 'Unable to update local Android export cache index';
+      saveReport();
+    }
     return report;
   } catch (error) {
     report.failedStage = stage;

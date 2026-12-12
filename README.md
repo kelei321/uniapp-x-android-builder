@@ -219,11 +219,11 @@ Release 密码仍通过 P7 的本地安全输入方式设置 `UXBUILDER_ANDROID_
 每次构建创建独立 `p9-*` 会话：
 
 1. 检查项目、HBuilderX 文件布局、优化/签名配置，校验已注册 SDK，并检查 Android/JDK 文件、Gradle distribution 和 Maven 缓存目录。
-2. 复用 P3，从当前源码创建隔离副本并编译；P4～P7 仅消费本次编译的 Android 输出和同一副本的图标。
+2. 从当前源码创建隔离副本。P16 命中时恢复并校验 Android 导出，否则调用 P3 编译。P4～P7 仅消费本次会话的 Android 输出和同一副本的图标。
 3. 在另一个隔离子工作区装配业务和 UTS，运行离线 Gradle、Release R8、签名及最终 APK 深度验证。
 4. 将最终 APK、编译/Gradle/业务报告、Release APK 校验报告及启用 R8 时的 Release `mapping.txt` 收集到本次会话的 `artifacts`。
 
-`reports/build-report.json` 记录阶段结果、失败阶段、诊断报告位置和交付产物路径。配置格式或工作区安全检查失败时，CLI 直接报错；会话创建后的失败保留本次报告和底层日志，不复用旧输出、不回退到 Debug。预检只证明缓存目录和工具文件存在；实际插件所需的完整 Maven 依赖仍由编译后的 `--offline` Gradle 检查，缺项见 Gradle 日志，不自动下载。JDK/Gradle/HBuilderX 版本仍由原执行器的实际命令验证。
+`reports/build-report.json` 记录阶段结果、失败阶段、诊断报告位置和交付产物路径。配置格式或工作区安全检查失败时，CLI 直接报错；会话创建后的失败保留本次报告和底层日志，不复用旧 APK、不回退到 Debug。预检只证明缓存目录和工具文件存在；实际插件所需的完整 Maven 依赖仍由编译后的 `--offline` Gradle 检查，缺项见 Gradle 日志，不自动下载。JDK/Gradle/HBuilderX 版本仍由原执行器的实际命令验证。
 
 APK 收集只是原字节复制，不重新签名。`mapping.txt` 需与对应 APK 一起保管，用于混淆后崩溃定位；日志、报告、mapping 和 APK 均保留在本地，不上传仓库或 CI。Debug 报告不宣称 APK 深度验证通过，新构建也不继承 P8 旧包的业务验收结果。应用内更新继续按用户要求跳过。
 
@@ -323,3 +323,15 @@ node dist/cli/index.js build --profile shop
 4. 保存后在「Android 本地打包」点击「刷新配置」并重新选择项目。「设为默认」会改变 CLI 的 `--current` 选择；仅浏览或新建不会切换默认配置。
 
 管理面板与 CLI 共用 P11 登记目录。每次保存都会在该目录下生成 `profile-*/build.json` 并更新登记，不覆盖原始 JSONC。若改变架构或 R8，所需的优化配置也会独立保存，其他项目仍使用原文件。直接使用 `--config` 的命令仍读取指定文件；要使用面板保存的版本，请用 `--profile <名称>`。移除仅取消登记，保留项目、配置文件和证书。
+
+## P16 增量构建与本地缓存
+
+使用同一个工作区再次执行 `build` 或 `base build`，或在打包面板中再次构建，即可使用缓存。无需复制上次 APK，也不用手动管理 Gradle 任务。
+
+- **HBuilderX 导出**：同一工作区按 AppID 记录最近一次成功构建。比对项目路径、实际复制的源码文件清单与内容、HBuilderX 路径和版本、编译插件版本文件。命中时将上次 Android 导出复制到本次隔离目录，校验身份及所有导出文件的完整性。修改源码、资源、manifest 或 UTS 插件后重新导出。仅改变外部签名或优化配置时，仍会按新配置重新装配。
+- **Gradle 任务**：业务构建使用本机 Gradle 用户目录的任务缓存，保留离线模式。Gradle 根据任务输入判断能否复用。每次构建使用新的原生工程，Release 仍重新对齐、签名并校验，基座仍重新验证和登记。
+- **完整构建**：若手动替换了编译插件内部文件、改变依赖环境变量等清单之外的输入，请在面板勾选「本次完整构建」。本次跳过导出复用和 Gradle 任务缓存，仍需本机已有的 Maven 依赖。成功后更新导出索引。
+
+在 `reports/build-report.json` 查看 `exportCache.status`（`miss` 首次构建、`changed` 输入变化、`hit` 已复用、`invalid` 缓存不可用、`bypass` 主动跳过）和 `gradleCacheHits`。Gradle 报告的 `taskCache.restored` 列出实际标记为 `FROM-CACHE` 的任务；R8 从缓存恢复时 `r8Executed` 为 false。阶段耗时包含复制与校验。
+
+工作区的 `.uxbuilder-export-<AppID>.json` 只保存索引。删除索引或清理其指向的旧会话，下次将重新导出；失败构建不会替换上一次成功的索引。工作区和 Gradle 缓存包含业务产物，请仅保存在本机可信目录。

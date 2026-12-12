@@ -1,6 +1,6 @@
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { copyFileSync, constants, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, writeFileSync } from 'node:fs';
+import { copyFileSync, constants, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, writeFileSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { inspectProject } from './project.js';
 import { asObject, readObject } from './jsonc.js';
@@ -111,7 +111,88 @@ const runProcess: Runner = (cli, args, timeout) => spawnSync(cli, args, {
   cwd: dirname(cli), env: withoutSigningEnvironment(process.env), shell: false, windowsHide: true, timeout, maxBuffer: 16 * 1024 * 1024, encoding: 'buffer',
 });
 
-export function compileProject(options: { project: string; hbuilderx: string; workspace: string }, runner: Runner = runProcess) {
+function copyTree(root: string, destination: string, mode: ScanMode) {
+  walk(root, (path, rel, directory) => {
+    const target = join(destination, rel);
+    if (directory) mkdirSync(target);
+    else copyFileSync(path, target, constants.COPYFILE_EXCL);
+  }, mode);
+}
+
+// Reuse the existing content inventories: timestamps alone miss same-size source edits.
+function digest(value: unknown) {
+  return createHash('sha256').update(JSON.stringify(value)).digest('hex');
+}
+
+function exportKey(project: string, hx: string, version: string, files: ReturnType<typeof inventory>) {
+  const tools = ['cli.exe', 'HBuilderX.exe', 'plugins/node/node.exe',
+    ...['uniapp-cli-vite', 'uniapp-uts-v1', 'uniapp-extension'].flatMap(plugin =>
+      ['package.json', 'index.js', 'yarn.lock'].map(name => 'plugins/' + plugin + '/' + name))];
+  const revisions = tools.map(name => {
+    const path = join(hx, name);
+    const stat = lstatSync(path, { throwIfNoEntry: false });
+    return stat?.isFile() ? [name, stat.size, stat.mtimeMs, name.endsWith('.exe') ? null : hash(path)] : null;
+  });
+  return digest(['android-export-v1', project, hx, version, revisions, files]);
+}
+
+type ExportCache = { key: string; status: 'miss' | 'changed' | 'invalid' | 'hit' | 'bypass'; session?: string };
+
+function receipt(root: string, appId: string) {
+  return join(root, '.uxbuilder-export-' + appId + '.json');
+}
+
+function restoreExport(root: string, cache: ExportCache, output: string,
+  source: ReturnType<typeof inspectProject>) {
+  const file = receipt(root, source.appId);
+  let previous = root;
+  let contents: string;
+  try {
+    const stat = lstatSync(file, { throwIfNoEntry: false });
+    if (!stat) return;
+    cache.status = 'invalid';
+    if (!stat.isFile() || stat.size > 4096) return;
+    const entry = readObject(file);
+    if (typeof entry.session !== 'string' || !/^p(?:9|10)-[\w-]{6}$/.test(entry.session) ||
+        typeof entry.compile !== 'string' || !/^p3-[\w-]{6}$/.test(entry.compile)) return;
+    if (entry.key !== cache.key) {
+      cache.status = 'changed';
+      return;
+    }
+    // The receipt never supplies an arbitrary path. Reject links at every level.
+    for (const part of [entry.session, 'compile', entry.compile, 'project-' + entry.compile, 'unpackage', 'resources', 'app-android']) {
+      previous = join(previous, part);
+      if (!lstatSync(previous).isDirectory()) return;
+    }
+    contents = digest(inventory(previous));
+    if (contents !== entry.contents) return;
+    cache.session = entry.session;
+  } catch {
+    cache.status = 'invalid';
+    return;
+  }
+  // Populate the private session directly: Windows can lock nonempty directories
+  // against renames. Reject a concurrent change between validation and copying.
+  mkdirSync(output, { recursive: true });
+  copyTree(previous, output, 'all');
+  const artifacts = inspectAndroidOutput(output, source, source.plugins);
+  if (digest(artifacts.files) !== contents) throw new Error('Cached Android export changed during restore');
+  cache.status = 'hit';
+  return artifacts;
+}
+
+// Advance the pointer only when the pipeline accepted this build. Each writer
+// stages in its own isolated session, so readers cannot observe partial JSON.
+export function recordExport(workspace: string, compiled: ReturnType<typeof compileProject>) {
+  if (!compiled.cache) return;
+  const pending = join(workspace, 'export-index.json');
+  const entry = { key: compiled.cache.key, contents: digest(compiled.artifacts.files),
+    session: basename(workspace), compile: basename(compiled.workspace) };
+  writeFileSync(pending, JSON.stringify(entry), { flag: 'wx', mode: 0o600 });
+  renameSync(pending, receipt(dirname(workspace), compiled.artifacts.appId));
+}
+
+export function compileProject(options: { project: string; hbuilderx: string; workspace: string; cacheRoot?: string; rebuild?: boolean }, runner: Runner = runProcess) {
   // Windows is the only validated HBuilderX host in this adapter.
   if (runner === runProcess && process.platform !== 'win32') throw new Error('P3 supports Windows HBuilderX 4.87 only');
   if (![options.project, options.hbuilderx, options.workspace].every(isAbsolute)) throw new Error('Absolute project, HBuilderX and workspace paths required');
@@ -166,15 +247,23 @@ export function compileProject(options: { project: string; hbuilderx: string; wo
     invoke('open', ['open'], 60_000);
     const version = invoke('version', ['ver'], 60_000).stdout.trim();
     if (version !== expectedVersion) throw new Error('Unsupported HBuilderX version: ' + version);
-    walk(source.root, (path, rel, directory) => {
-      const target = join(copy, rel);
-      if (directory) mkdirSync(target);
-      else copyFileSync(path, target, constants.COPYFILE_EXCL);
-    }, 'copy');
+    copyTree(source.root, copy, 'copy');
     if (JSON.stringify(copyBefore) !== JSON.stringify(inventory(copy))) throw new Error('Workspace copy mismatch');
+    const output = join(copy, 'unpackage', 'resources', 'app-android');
+    const cache: ExportCache | undefined = options.cacheRoot
+      ? { key: exportKey(source.root, hx, version, copyBefore), status: options.rebuild ? 'bypass' : 'miss' } : undefined;
+    function accept(artifacts: ReturnType<typeof inspectAndroidOutput>) {
+      assertSourceUnchanged();
+      const report = { passed: true, workspace, output, hbuilderxVersion: version, commands, artifacts, cache };
+      writeFileSync(join(reports, 'acceptance-report.json'), JSON.stringify(report, null, 2));
+      return report;
+    }
+    if (cache && options.cacheRoot && !options.rebuild) {
+      const restored = restoreExport(options.cacheRoot, cache, output, source);
+      if (restored) return accept(restored);
+    }
     const imported = invoke('project-open', ['project', 'open', '--path', copy], 120_000);
     if (!imported.stdout.includes('项目导入成功') || /导入失败/.test(imported.stdout + imported.stderr)) throw new Error('Missing project import success marker');
-    const output = join(copy, 'unpackage', 'resources', 'app-android');
     if (existsSync(join(copy, 'unpackage'))) throw new Error('Stale output before publish');
     const log = invoke('compile', ['publish', '--platform', 'APP', '--type', 'appResource', '--project', copy], 600_000);
     // stdout carries the ordered Android phase. stderr cannot establish that ordering.
@@ -183,11 +272,7 @@ export function compileProject(options: { project: string; hbuilderx: string; wo
     for (const path of [join(copy, 'unpackage'), join(copy, 'unpackage', 'resources'), output]) {
       if (!lstatSync(path).isDirectory()) throw new Error('Unsafe Android output directory');
     }
-    const artifacts = inspectAndroidOutput(output, source, source.plugins);
-    assertSourceUnchanged();
-    const report = { passed: true, workspace, output, hbuilderxVersion: version, commands, artifacts };
-    writeFileSync(join(reports, 'acceptance-report.json'), JSON.stringify(report, null, 2));
-    return report;
+    return accept(inspectAndroidOutput(output, source, source.plugins));
   } catch (error) {
     let failure = error instanceof Error ? error.message : String(error);
     try { assertSourceUnchanged(); }

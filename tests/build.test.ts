@@ -198,6 +198,71 @@ describe('configured source-to-APK builds', () => {
     expect(second.stages.map(s => s.name)).toEqual(['preflight', 'compile', 'gradle', 'artifacts']);
     expect(readFileSync(join(f.project, 'unpackage/stale.txt'), 'utf8')).toBe('never reuse');
   });
+  it('restores verified exports into new sessions but never skips the native build or reuses APKs', () => {
+    const f = fixture();
+    const first = buildProject(f.file, f.services);
+    expect(first.exportCache?.status).toBe('miss');
+    put(first.apkPath!, 'not a cache input');
+    put(join(f.project, 'unpackage/old.txt'), 'not a source');
+    const second = buildProject(f.file, f.services);
+    expect(second.exportCache?.status).toBe('hit');
+    const report = JSON.parse(readFileSync(second.compileReport!, 'utf8'));
+    expect(report.commands.map((entry: { name: string }) => entry.name)).toEqual(['open', 'version']);
+    expect(report.output.startsWith(second.workspace)).toBe(true);
+    expect(second.apkPath).not.toBe(first.apkPath);
+    expect(readFileSync(second.apkPath!, 'utf8')).toBe('first-source');
+    expect(f.services.build).toHaveBeenCalledTimes(2);
+    put(join(report.output, 'uniappx/app-android/src/index.kt'), 'wrong-source');
+    const repaired = buildProject(f.file, f.services);
+    expect(repaired.exportCache?.status).toBe('invalid');
+    expect(readFileSync(repaired.apkPath!, 'utf8')).toBe('first-source');
+  });
+  it('invalidates on same-size source edits, plugin revisions, and missing or malformed receipts', () => {
+    const f = fixture();
+    const build = () => buildProject(f.file, f.services);
+    build();
+    put(join(f.project, 'main.uts'), 'other-source');
+    const changed = build();
+    expect(changed.exportCache?.status).toBe('changed');
+    expect(readFileSync(changed.apkPath!, 'utf8')).toBe('other-source');
+    put(join(f.root, 'hx/plugins/uniapp-uts-v1/package.json'), '{"version":"new"}');
+    expect(build().exportCache?.status).toBe('changed');
+    const receipt = join(f.root, 'work/.uxbuilder-export-__UNI__TEST.json');
+    put(receipt, '{"session":"../other","compile":"p3-abcdef"}');
+    expect(build().exportCache?.status).toBe('invalid');
+    rmSync(receipt);
+    expect(build().exportCache?.status).toBe('miss');
+  });
+  it('does not publish an export from a failed pipeline over the last good entry', () => {
+    const f = fixture();
+    buildProject(f.file, f.services);
+    put(join(f.project, 'main.uts'), 'broken');
+    f.services.build.mockImplementationOnce(() => { throw Error('failed Gradle'); });
+    expect(() => buildProject(f.file, f.services)).toThrow('failed Gradle');
+    put(join(f.project, 'main.uts'), 'first-source');
+    expect(buildProject(f.file, f.services).exportCache?.status).toBe('hit');
+  });
+  it('ignores links inside an old export instead of traversing outside its session', () => {
+    const f = fixture();
+    const first = buildProject(f.file, f.services);
+    const { output } = JSON.parse(readFileSync(first.compileReport!, 'utf8'));
+    symlinkSync(f.project, join(output, 'outside'), 'junction');
+    const second = buildProject(f.file, f.services);
+    expect(second.exportCache?.status).toBe('invalid');
+    const next = JSON.parse(readFileSync(second.compileReport!, 'utf8'));
+    expect(existsSync(join(next.output, 'outside'))).toBe(false);
+    expect(next.commands.at(-1).name).toBe('compile');
+  });
+  it('bypasses both caches for a full build and publishes its verified export', () => {
+    const f = fixture();
+    buildProject(f.file, f.services);
+    const fresh = buildProject(f.file, { ...f.services, rebuild: true });
+    expect(fresh.exportCache?.status).toBe('bypass');
+    expect(f.services.build.mock.lastCall![0].rebuild).toBe(true);
+    const next = buildProject(f.file, f.services);
+    expect(next.exportCache?.status).toBe('hit');
+    expect(fresh.workspace).toBe(join(f.root, 'work', next.exportCache!.session!));
+  });
   it('retains actionable preflight failure and never starts compilation', () => {
     const f = fixture(); f.services.preflight.mockImplementation(() => { throw Error('GRADLE_DISTRIBUTION_NOT_CACHED: Gradle 8.14.3'); });
     expect(() => buildProject(f.file, f.services)).toThrow('pipeline report:');
