@@ -312,3 +312,14 @@ node dist/cli/index.js build --profile shop
 在 `artifacts/business-report.json` 中查看 `runtimeConfiguration.nativeModules`：`source` 和 `exported` 为两份清单的模块名，`resolved` 包含间接依赖，`addedLibraries` 和 `restoredMaven` 为本次自动补齐项。实际注册类见同级 `retainedRegistrations`。
 
 匹配范围为 4.87 VDOM SDK 及其 Gradle 模板。缺少本地库、模板依赖或不支持的服务提供商会中止装配。离线构建仍需预先缓存 Maven 依赖；支付、地图、推送等服务的密钥、签名绑定及平台开通需单独配置。详见 [DCloud 安卓 App 配置](https://doc.dcloud.net.cn/uni-app-x/collocation/manifest-android.html)。
+
+## P15 Android 配置管理（Windows）
+
+运行 `npm run build`，将整个 `dist/uxbuilder-profiles` 复制到 HBuilderX 4.87 的 `plugins` 目录。它和 `uxbuilder-android` 是两个独立插件。重启 HBuilderX，在「视图 → 插件扩展视图」中打开「Android 配置管理」。
+
+1. 点击「新建」，或选中已有配置后点击「编辑配置」。填写包名、项目目录、应用类型和独立的构建目录。新建时沿用当前所选配置的工具链路径，在「工具链」核对 HBuilderX、Android SDK、JDK 17 和 Gradle 缓存目录。
+2. 在「签名与架构」选择密钥库并填写别名，也可以复用其他配置的路径和别名，或改用 P7 环境变量。保存时检查文件可读性和别名格式；实际签名时才校验密码与密钥。管理面板不接收密码。Debug 应用与基座仍使用调试签名。
+3. 默认跟随项目架构。取消勾选后可多选 arm64-v8a、armeabi-v7a、x86_64、x86。请核对原生插件对目标架构的支持。已有依赖裁剪规则时必须启用 R8；修改架构会保留 SDK、Maven 和类保留规则。
+4. 保存后在「Android 本地打包」点击「刷新配置」并重新选择项目。「设为默认」会改变 CLI 的 `--current` 选择；仅浏览或新建不会切换默认配置。
+
+管理面板与 CLI 共用 P11 登记目录。每次保存都会在该目录下生成 `profile-*/build.json` 并更新登记，不覆盖原始 JSONC。若改变架构或 R8，所需的优化配置也会独立保存，其他项目仍使用原文件。直接使用 `--config` 的命令仍读取指定文件；要使用面板保存的版本，请用 `--profile <名称>`。移除仅取消登记，保留项目、配置文件和证书。

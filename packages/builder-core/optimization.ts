@@ -14,7 +14,10 @@ export type OptimizationConfig = {
 /** Selection is an explicit dependency contract, never inferred from plugin IDs or keywords. */
 export function readOptimizationConfig(path: string): OptimizationConfig {
   if (!isAbsolute(path)) throw new Error('Optimization config path must be absolute');
-  const raw = readObject(path);
+  return parseOptimizationConfig(readObject(path));
+}
+
+export function parseOptimizationConfig(raw: Record<string, unknown>): OptimizationConfig {
   for (const key of Object.keys(raw)) {
     if (!['abiFilters', 'sdkLibraries', 'excludeMaven', 'minify', 'keepClasses'].includes(key)) throw new Error('Unsupported optimization field: ' + key);
   }
