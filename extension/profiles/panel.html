@@ -43,6 +43,19 @@ dd { margin:0; overflow-wrap:anywhere; font-family:Consolas,"Microsoft YaHei UI"
 #tabs { margin:12px 0; display:flex; border-bottom:1px solid var(--line) }
 #tabs button { flex:auto; padding:4px; border:0; background:none; color:var(--muted); border-radius:0; border-bottom:2px solid transparent }
 #tabs button[aria-pressed=true] { color:var(--green); border-color:var(--green); font-weight:600 }
+#artwork { display:flex; align-items:center; justify-content:space-evenly; padding:14px 6px; background:var(--tint); border-radius:10px; margin-top:12px }
+#artwork figure { text-align:center; font-size:13px; margin:0 }
+#artwork img { display:block; margin:auto; width:64px; height:64px }
+#artwork figcaption { margin-top:8px }
+#phone { display:grid; place-items:center; width:86px; height:148px; border:3px solid var(--ink); border-radius:12px; margin:auto }
+#phone img { width:30px; height:30px }
+#background { width:48px; height:36px; border:1px solid var(--line); padding:2px; border-radius:6px; background:var(--surface) }
+#assets .choice { margin-top:16px; font-weight:600 }
+#assets .row button { flex:none }
+#assets h2 { margin-right:auto }
+#assets #hex { direction:ltr }
+#sizes { display:grid; grid-template-columns:repeat(4,1fr); text-align:center; font-size:12px }
+#sizes strong { display:block; color:var(--ink); font-weight:500 }
 .hint { color:var(--muted); margin:8px 0; font-size:13px; overflow-wrap:anywhere }
 #editError,#remove { color:var(--danger); overflow-wrap:anywhere }
 #editor .actions { margin:16px 0 8px }
@@ -104,7 +117,7 @@ button:not(:disabled):hover { background:var(--tint) }
 <fieldset id="fields">
 <div class="row"><h1 id="editTitle">新建配置</h1><button id="cancel" class="plain">取消</button></div>
 <nav id="tabs" aria-label="配置分组">
-<button data-tab="general">项目</button><button data-tab="packaging">签名与架构</button><button data-tab="tools">工具链</button>
+<button data-tab="general">项目</button><button data-tab="packaging">签名与架构</button><button data-tab="assets">图标与启动页</button><button data-tab="tools">工具链</button>
 </nav>
 <div id="general">
 <label for="profileName">配置名称</label><input id="profileName" type="text" maxlength="64" placeholder="例如 shop-release">
@@ -113,6 +126,24 @@ button:not(:disabled):hover { background:var(--tint) }
 <label for="buildType">应用类型</label><select id="buildType"><option value="debug">调试应用 · Debug</option><option value="release">正式应用 · Release</option></select>
 <label for="workspace">构建目录</label><div class="row"><input type="text" id="workspace" placeholder="项目外的独立目录"><button data-pick="workspace">选择</button></div>
 <p class="hint">保存为本地配置副本，原配置文件不变。</p>
+</div>
+<div id="assets" hidden>
+<div class="row"><h2>应用图标</h2><button class="plain" id="resetLaunch">恢复默认</button></div>
+<div class="row"><input type="text" id="icon" aria-label="图标母图" placeholder="留空跟随项目图标"><button data-pick="icon">选择 PNG</button></div>
+<p class="hint">选择正方形母图，打包时生成四档图标。建议 1024 × 1024，最小 192 × 192，单张不超过 8 MiB。</p>
+<label class="choice"><input type="checkbox" id="customSplash">自定义启动页</label>
+<div id="splashOptions" hidden>
+<label for="logo">启动标志</label>
+<div class="row"><input type="text" id="logo" placeholder="留空使用应用图标"><button data-pick="logo">选择 PNG</button></div>
+<label for="background">背景色</label>
+<div class="row"><input id="background" type="color"><input type="text" aria-label="背景色十六进制" maxlength="7" id="hex"></div>
+</div>
+<div class="row"><button id="previewLaunch" class="plain">刷新预览</button></div>
+<div id="artwork" hidden>
+<figure><img id="iconImage" alt=""><figcaption>应用图标</figcaption></figure>
+<figure id="splashFigure"><div id="phone"><img id="logoImage" alt=""></div><figcaption>启动页示意</figcaption></figure>
+</div>
+<p id="sizes" class="hint" role="status"></p>
 </div>
 <div id="packaging" hidden>
 <label for="signature">正式签名</label>
@@ -212,9 +243,55 @@ function syncSigning() {
 function syncAbi() {
   for (const input of document.querySelectorAll('#archList input')) input.disabled = $('autoAbi').checked
 }
+function setLaunch(launch={}) {
+  $('icon').value = launch.icon || ''
+  $('customSplash').checked = !!launch.splash
+  $('splashOptions').hidden = !launch.splash
+  $('logo').value = launch.splash?.logo || ''
+  $('background').value = $('hex').value = launch.splash?.background || '#FFFFFF'
+  clearPreview()
+}
+function launchDraft() {
+  const launch = {}
+  const icon = $('icon').value.trim(), logo = $('logo').value.trim()
+  if (icon) launch.icon = icon
+  if ($('customSplash').checked) {
+    launch.splash = {background:$('hex').value.trim()}
+    if (logo) launch.splash.logo = logo
+  }
+  return launch
+}
+function clearPreview() {
+  $('artwork').hidden = true
+  $('sizes').textContent = ''
+}
+function previewLaunch() {
+  clearPreview()
+  const project = $('project').value.trim()
+  if (!project) return invalid('general','project','请先选择项目目录。')
+  editorRequest('launch',{project,draft:launchDraft()})
+}
+$('previewLaunch').onclick = previewLaunch
+$('resetLaunch').onclick = () => { setLaunch(); previewLaunch() }
+$('icon').oninput = $('logo').oninput = $('project').oninput = clearPreview
+$('customSplash').onchange = () => {
+  $('splashOptions').hidden = !$('customSplash').checked
+  previewLaunch()
+}
+$('background').oninput = () => {
+  $('hex').value = $('background').value.toUpperCase()
+  $('phone').style.backgroundColor = $('background').value
+}
+$('hex').oninput = () => {
+  if (/^#[a-fA-F0-9]{6}$/.test($('hex').value)) {
+    $('background').value = $('hex').value
+    $('phone').style.backgroundColor = $('hex').value
+  }
+}
 function openEditor(data) {
   editing = data
   const config = data.config
+  setLaunch(config.launch)
   const existing = !!data.revision
   $('dashboard').hidden = true
   $('editor').hidden = false
@@ -247,6 +324,7 @@ function openEditor(data) {
   $('editor').onclick = event => {
     const {pick,tab:section} = event.target.dataset
     if (section) tab(section)
+    if (section === 'assets' && $('project').value.trim()) previewLaunch()
     if (pick) {
       picking = pick
       editorRequest('browse',{field:pick})
@@ -282,6 +360,9 @@ function saveEditor() {
       config.signing = {keystore,keyAlias}
     }
   }
+  const launch = launchDraft()
+  if (launch.splash && !/^#[a-fA-F0-9]{6}$/.test(launch.splash.background)) return invalid('assets','hex','请输入 #RRGGBB 格式的背景色。')
+  if (launch.icon || launch.splash) config.launch = launch
   const draft = {config}
   if (!$('autoAbi').checked) {
     draft.abiFilters = Array.from(document.querySelectorAll('#archList input:checked'),input=>input.value)
@@ -315,8 +396,28 @@ function receive(msg) {
     if (feedback) status(feedback)
     feedback = ''
   } else if (action === 'edit' || action === 'new') openEditor(result)
-  else if (action === 'browse') {
-    if (result.path) $(picking).value = result.path
+  else if (action === 'launch') {
+    $('artwork').hidden = false
+    $('iconImage').src = result.icon
+    $('splashFigure').hidden = !result.logo
+    if (result.logo) {
+      $('logoImage').src = result.logo
+      $('phone').style.backgroundColor = result.background
+    }
+    $('sizes').textContent = ''
+    result.sizes.forEach((size,index)=>{
+      const cell = document.createElement('span')
+      cell.textContent = ['hdpi','xhdpi','xxhdpi','xxxhdpi'][index]
+      const pixels = document.createElement('strong')
+      pixels.textContent = size
+      cell.appendChild(pixels)
+      $('sizes').appendChild(cell)
+    })
+  } else if (action === 'browse') {
+    if (result.path) {
+      $(picking).value = result.path
+      if (picking === 'icon' || picking === 'logo') previewLaunch()
+    }
   } else if (action === 'certificate') {
     $('keystore').value = result.signing.keystore
     $('keyAlias').value = result.signing.keyAlias

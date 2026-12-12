@@ -9,6 +9,7 @@ import { assembleBusinessProject } from './business.js';
 import { configureShrinking, readOptimizationConfig } from './optimization.js';
 import { emptyApkValidation, findAndroidTools, validateApk } from './apk-validation.js';
 import type { ApkIdentity } from './apk-validation.js';
+import type { LaunchImages } from './launch.js';
 import { readSigningEnvironment, SIGNING_ENV, signingRedactor, withoutSigningEnvironment } from './signing.js';
 
 type SdkVerifier = Pick<SdkRegistry, 'verify'>;
@@ -24,7 +25,8 @@ type GradleOptions = {
   timeoutMs?: number;
   debugBase?: boolean;
   rebuild?: boolean;
-  business?: { output: string; applicationId: string; iconRoot: string; sourceModules?: Record<string, unknown> };
+  business?: { output: string; applicationId: string; iconRoot: string; sourceModules?: Record<string, unknown>;
+    launch?: LaunchImages };
   optimizationConfig?: string;
   buildType?: 'debug' | 'release';
   signing?: { keystore: string; keyAlias: string };
@@ -217,6 +219,7 @@ export function buildAndroidOffline(options: GradleOptions, registry: SdkVerifie
     iconRoot: requireDirectory(options.business.iconRoot, 'business icon root'),
     applicationId: options.business.applicationId,
     sourceModules: options.business.sourceModules,
+    launch: options.business.launch,
   } : undefined;
   if (businessInputs) {
     for (const input of [businessInputs.output, businessInputs.iconRoot]) {

@@ -146,6 +146,8 @@ describe('configured source-to-APK builds', () => {
     const optimizationConfig = join(f.root, 'optimization.json');
     put(optimizationConfig, '{"sdkLibraries":["runtime.aar"]}');
     expect(() => installBase({ ...config, optimizationConfig }, 'b', adb, validate)).toThrow('dependencies changed');
+    const launch = { splash: { background: '#123456' } };
+    expect(() => installBase({ ...config, launch }, 'b', adb, validate)).toThrow('dependencies changed');
     put(plugin, 'updated');
     expect(() => installBase(config, 'b', adb, validate)).toThrow('dependencies changed');
     expect(adb).not.toHaveBeenCalled();

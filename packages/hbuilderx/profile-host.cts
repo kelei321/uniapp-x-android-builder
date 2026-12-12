@@ -21,13 +21,15 @@ function activate(context: { subscriptions: unknown[] }) {
   const cleanEnv = Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^UXBUILDER_ANDROID_/i.test(name)));
   view.onDidReceiveMessage(message => {
     const action = message?.action;
-    if (!['list', 'new', 'edit', 'save', 'remove', 'use', 'browse', 'certificate'].includes(action) || busy) return;
+    if (!['list', 'new', 'edit', 'save', 'remove', 'use', 'browse', 'certificate', 'launch'].includes(action) || busy) return;
     busy = true;
     if (action === 'browse') {
       // Only fixed Windows dialog code runs here. No form values enter PowerShell.
       const picker = message.field === 'keystore'
         ? "$d = New-Object System.Windows.Forms.OpenFileDialog; $d.Filter = 'Android Keystore|*.jks;*.keystore;*.p12;*.pfx|All files|*.*'; $prop = 'FileName'"
-        : "$d = New-Object System.Windows.Forms.FolderBrowserDialog; $prop = 'SelectedPath'";
+        : message.field === 'icon' || message.field === 'logo'
+          ? "$d = New-Object System.Windows.Forms.OpenFileDialog; $d.Filter = 'PNG|*.png'; $prop = 'FileName'"
+          : "$d = New-Object System.Windows.Forms.FolderBrowserDialog; $prop = 'SelectedPath'";
       const script = "[Console]::OutputEncoding = [Text.Encoding]::UTF8; Add-Type -AssemblyName System.Windows.Forms; " +
         picker + "; if ($d.ShowDialog() -eq 'OK') { [Console]::Write($d.$prop) }; $d.Dispose()";
       child.execFile(path.join(process.env.SystemRoot!, 'System32/WindowsPowerShell/v1.0/powershell.exe'),

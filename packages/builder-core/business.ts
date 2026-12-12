@@ -3,6 +3,7 @@ import { cpSync, lstatSync, readFileSync, readdirSync, rmSync, writeFileSync } f
 import { join } from 'node:path';
 import { configureApplication } from './application.js';
 import { configureIcons } from './icons.js';
+import { configureSplash, renderSquare, type LaunchImages } from './launch.js';
 import { asObject, readObject } from './jsonc.js';
 import { applyBusinessPermissions, inspectProviderAuthorities, resolveSdkProviderConflict } from './manifest.js';
 import { ZipArchive } from './sdk/zip.js';
@@ -21,7 +22,7 @@ const sampleSources = new Set(['index.kt', 'pages', 'components', 'uni_modules',
  * The 4.87 sample source tree is entirely generated business code, not the SDK runtime.
  */
 export function assembleBusinessProject(options: { output: string; workspace: string; applicationId?: string; iconRoot?: string;
-  sourceModules?: Record<string, unknown>; optimization?: OptimizationConfig; buildType?: 'debug' | 'release' }, registry: Pick<SdkRegistry, 'verify'> = new SdkRegistry()) {
+  launch?: LaunchImages; sourceModules?: Record<string, unknown>; optimization?: OptimizationConfig; buildType?: 'debug' | 'release' }, registry: Pick<SdkRegistry, 'verify'> = new SdkRegistry()) {
   if (options.iconRoot !== undefined && options.applicationId === undefined) throw new Error('Icon root requires applicationId');
   if (options.optimization && (!options.applicationId || !options.iconRoot)) throw new Error('Optimization requires application identity and icons');
   const uts = integrateUtsModules(options, registry);
@@ -73,6 +74,7 @@ export function assembleBusinessProject(options: { output: string; workspace: st
     let dependencySelection: Omit<ReturnType<typeof selectSdkLibraries>, 'appGradle'> & { removedProviders: string[]; reason: string; addedMaven?: string[] } | undefined;
     let permissions: string[] | undefined;
     let icons: ReturnType<typeof configureIcons> | undefined;
+    let splash: ReturnType<typeof configureSplash>;
     let optimization: ReturnType<typeof configureOptimization> | undefined;
     let runtimeConfiguration: { removedModules: string[]; retainedRegistrations: Record<string, string[]>;
       nativeModules: ReturnType<typeof resolveNativeModules>['report'] } | undefined;
@@ -128,7 +130,12 @@ export function assembleBusinessProject(options: { output: string; workspace: st
       writeFileSync(uniGradlePath, converged?.uni ?? pruned.uni);
       writeFileSync(appManifestPath, appXml);
       writeFileSync(manifestPath, uniXml);
-      if (options.iconRoot !== undefined) icons = configureIcons(uts.project, options.iconRoot, asObject(distribute.icons, 'Android icons'));
+      if (options.iconRoot !== undefined) {
+        const icon = options.launch?.icon;
+        icons = configureIcons(uts.project, options.iconRoot, icon ? {} : asObject(distribute.icons, 'Android icons'),
+          icon ? size => renderSquare(icon, size) : undefined);
+        if (options.launch) splash = configureSplash(uts.project, options.launch);
+      }
       if (profile) optimization = configureOptimization(uts.project, profile, distribute, options.buildType);
       permissions = result.permissions;
       runtimeConfiguration = { removedModules: pruned.removedModules, retainedRegistrations: registrations.retained, nativeModules };
@@ -137,6 +144,7 @@ export function assembleBusinessProject(options: { output: string; workspace: st
     const report = {
       ...uts, ...(dependencySelection ? { dependencySelection } : {}), ...(optimization ? { optimization } : {}), buildReady: false, overlayApplied: true, ...(identity ?? {}), ...(permissions === undefined ? {} : { declaredPermissions: permissions }),
       ...(runtimeConfiguration === undefined ? {} : { runtimeConfiguration }), ...(icons === undefined ? {} : { icons }),
+      ...(splash ? { splash } : {}),
       kotlinCount: Object.keys(sourceHashes).length, resourceCount: Object.keys(resourceHashes).length,
       pending: [...(identity ? [] : ['application launcher and identity']), ...(icons ? [] : ['application icon configuration']), 'SDK library and Maven dependency selection', 'merged manifest and runtime verification', 'offline Gradle build'],
     };

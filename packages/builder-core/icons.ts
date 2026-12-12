@@ -6,7 +6,7 @@ import { crc32 } from 'node:zlib';
 const densities = ['hdpi', 'xhdpi', 'xxhdpi', 'xxxhdpi'] as const;
 const signature = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
 
-function validatePng(bytes: Buffer): void {
+export function validatePng(bytes: Buffer): void {
   if (bytes.length < 45 || !bytes.subarray(0, 8).equals(signature)) throw new Error('Invalid PNG icon');
   let offset = 8;
   let data = false;
@@ -29,30 +29,37 @@ function validatePng(bytes: Buffer): void {
   throw new Error('Incomplete PNG icon');
 }
 
-/** Stage declared launcher PNGs from a trusted local project root, not the SDK demo. */
-export function configureIcons(project: string, iconRoot: string, declarations: Record<string, unknown>) {
+export function declaredIcon(root: string, declarations: Record<string, unknown>, density: string) {
+  const declared = declarations[density];
+  if (typeof declared !== 'string' || !/^(?:[A-Za-z0-9_-]+\/)*[A-Za-z0-9_.-]+\.png$/i.test(declared)) throw new Error('Invalid or missing icon path: ' + density);
+  let source = root;
+  const parts = declared.split('/');
+  for (const [index, part] of parts.entries()) {
+    source = join(source, part);
+    const stat = lstatSync(source);
+    if (index === parts.length - 1 ? !stat.isFile() || stat.size > 8 * 1024 * 1024 : !stat.isDirectory()) throw new Error('Unsafe icon path: ' + declared);
+  }
+  const bytes = readFileSync(source);
+  validatePng(bytes);
+  return bytes;
+}
+
+export const iconSizes = { hdpi: 72, xhdpi: 96, xxhdpi: 144, xxxhdpi: 192 };
+
+/** Stage declared launcher PNGs or generate the four densities from a profile override. */
+export function configureIcons(project: string, iconRoot: string, declarations: Record<string, unknown>, generate?: (pixels: number) => Buffer) {
   if (!isAbsolute(iconRoot) || !lstatSync(iconRoot).isDirectory()) throw new Error('Absolute icon root directory required');
   const root = realpathSync(iconRoot);
   const rel = relative(realpathSync(project), root);
   if (rel === '' || (!isAbsolute(rel) && rel !== '..' && !rel.startsWith('..' + sep))) throw new Error('Icon root must be outside the isolated project');
-  if (Object.keys(declarations).some(key => !densities.some(density => density === key))) throw new Error('Unsupported icon density');
+  if (!generate && Object.keys(declarations).some(key => !densities.some(density => density === key))) throw new Error('Unsupported icon density');
   const manifestPath = join(project, 'app/src/main/AndroidManifest.xml');
   const xml = readFileSync(manifestPath, 'utf8');
   const icon = /android:icon="@mipmap\/ic_launcher"/g;
   const round = /android:roundIcon="@mipmap\/ic_launcher_round"/g;
   if ([...xml.matchAll(icon)].length !== 1 || [...xml.matchAll(round)].length !== 1) throw new Error('Unexpected SDK icon references');
   const planned = densities.map(density => {
-    const declared = declarations[density];
-    if (typeof declared !== 'string' || !/^(?:[A-Za-z0-9_-]+\/)*[A-Za-z0-9_.-]+\.png$/i.test(declared)) throw new Error('Invalid or missing icon path: ' + density);
-    let source = root;
-    const parts = declared.split('/');
-    for (const [index, part] of parts.entries()) {
-      source = join(source, part);
-      const stat = lstatSync(source);
-      if (index === parts.length - 1 ? !stat.isFile() || stat.size > 8 * 1024 * 1024 : !stat.isDirectory()) throw new Error('Unsafe icon path: ' + declared);
-    }
-    const bytes = readFileSync(source);
-    validatePng(bytes);
+    const bytes = generate ? generate(iconSizes[density]) : declaredIcon(root, declarations, density);
     const target = 'app/src/main/res/mipmap-' + density + '/uxbuilder_launcher.png';
     if (existsSync(join(project, target))) throw new Error('Business icon target already exists');
     return { density, target, bytes, sha256: createHash('sha256').update(bytes).digest('hex') };
